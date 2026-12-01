@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,58 +26,66 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	os.Exit(runTests(m))
+}
+
+func runTests(m *testing.M) int {
 	var err error
 	testRepoRoot, err = git.GetRepoRoot()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to find git repo root: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	if err := os.Chdir(testRepoRoot); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to chdir to repo root: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 
 	testConfigDir, err = os.MkdirTemp("", "review-e2e-config-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create temp config dir: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
+	defer os.RemoveAll(testConfigDir)
 	_ = os.Setenv("REVIEW_CONFIG_DIR", testConfigDir)
 
 	readmePath := filepath.Join(testRepoRoot, "README.md")
 	originalReadme, readErr := os.ReadFile(readmePath)
 	if readErr == nil {
 		_ = os.WriteFile(readmePath, append(originalReadme, []byte("\n<!-- test-diff-marker -->\n")...), 0644)
+		defer func() {
+			_ = os.WriteFile(readmePath, originalReadme, 0644)
+		}()
 	}
+	defer os.Remove(filepath.Join(testRepoRoot, ".review.md"))
 
 	pw, err = playwright.Run()
+	if err != nil && os.Getenv("PLAYWRIGHT_NODEJS_PATH") == "" {
+		if nodePath, lookErr := exec.LookPath("node"); lookErr == nil {
+			_ = os.Setenv("PLAYWRIGHT_NODEJS_PATH", nodePath)
+			pw, err = playwright.Run()
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start Playwright: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
+	defer func() {
+		_ = pw.Stop()
+	}()
 
 	browser, err = pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{
 		Headless: playwright.Bool(true),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to launch Chromium: %v\n", err)
-		_ = pw.Stop()
-		os.Exit(1)
+		return 1
 	}
+	defer func() {
+		_ = browser.Close()
+	}()
 
-	code := m.Run()
-
-	_ = browser.Close()
-	_ = pw.Stop()
-
-	if readErr == nil {
-		_ = os.WriteFile(readmePath, originalReadme, 0644)
-	}
-
-	_ = os.Remove(filepath.Join(testRepoRoot, ".review.md"))
-	_ = os.RemoveAll(testConfigDir)
-
-	os.Exit(code)
+	return m.Run()
 }
 
 func startServer(t *testing.T, extraArgs ...string) (string, func()) {
