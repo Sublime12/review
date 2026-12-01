@@ -1673,3 +1673,101 @@ func TestViewedClosesCurrentAndOpensNext(t *testing.T) {
 		t.Errorf("Expected first codebase file to be marked viewed, got %+v", cbAfter)
 	}
 }
+
+func TestFileFilterRegexSelectAndHide(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".tree-row.is-file").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	totalFiles, err := page.Locator(".tree-row.is-file").Count()
+	if err != nil || totalFiles < 3 {
+		t.Fatalf("Expected multiple changed files, got %d (err=%v)", totalFiles, err)
+	}
+
+	// Enable regex mode with Select active and filter for *_test.go
+	if err := page.Locator(".filter-regex-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	filterInput := page.Locator(".sidebar-filter-input")
+	if err := filterInput.Fill(`_test\.go$`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	selectRes, err := page.Evaluate(`() => {
+		const treePaths = Array.from(document.querySelectorAll('.tree-row.is-file')).map(el => el.getAttribute('title'));
+		const visibleDiffs = Array.from(document.querySelectorAll('#diff-viewer .d2h-file-wrapper:not(.filter-hidden)'))
+			.map(el => el.getAttribute('data-file-path'));
+		return { treePaths, visibleDiffs };
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sMap := selectRes.(map[string]interface{})
+	treePaths := sMap["treePaths"].([]interface{})
+	visibleDiffs := sMap["visibleDiffs"].([]interface{})
+	if len(treePaths) == 0 || len(visibleDiffs) != len(treePaths) {
+		t.Fatalf("Expected matching *_test.go files in both tree and diff view, got tree=%v diffs=%v", treePaths, visibleDiffs)
+	}
+	for _, p := range treePaths {
+		if !strings.HasSuffix(p.(string), "_test.go") {
+			t.Errorf("Expected only *_test.go in Select mode, got %v", p)
+		}
+	}
+
+	// Switch to Hide mode -> excludes *_test.go from both tree and diff view
+	if err := page.Locator(".filter-exclude-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	hideRes, err := page.Evaluate(`() => {
+		const treePaths = Array.from(document.querySelectorAll('.tree-row.is-file')).map(el => el.getAttribute('title'));
+		const visibleDiffs = Array.from(document.querySelectorAll('#diff-viewer .d2h-file-wrapper:not(.filter-hidden)'))
+			.map(el => el.getAttribute('data-file-path'));
+		return { treePaths, visibleDiffs };
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hMap := hideRes.(map[string]interface{})
+	hTree := hMap["treePaths"].([]interface{})
+	hDiffs := hMap["visibleDiffs"].([]interface{})
+	if len(hTree) == 0 || len(hDiffs) != len(hTree) {
+		t.Fatalf("Expected non-test files visible in Hide mode, got tree=%v diffs=%v", hTree, hDiffs)
+	}
+	if len(hTree)+len(treePaths) != totalFiles {
+		t.Errorf("Expected Hide (%d) + Select (%d) == total (%d)", len(hTree), len(treePaths), totalFiles)
+	}
+	for _, p := range hTree {
+		if strings.HasSuffix(p.(string), "_test.go") {
+			t.Errorf("Expected *_test.go to be excluded in Hide mode, got %v", p)
+		}
+	}
+
+	// Invalid regex displays inline error message without crashing
+	if err := filterInput.Fill(`[unclosed`); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".filter-error-msg").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected filter error message for invalid regex: %v", err)
+	}
+
+	// Clear filter restores all files
+	if err := page.Locator(".filter-clear-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	restoredCount, _ := page.Locator(".tree-row.is-file").Count()
+	if restoredCount != totalFiles {
+		t.Errorf("Expected all %d files restored after clear, got %d", totalFiles, restoredCount)
+	}
+}

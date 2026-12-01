@@ -17,6 +17,9 @@ function reviewApp() {
     sidebarWidth: 290,
     isResizingSidebar: false,
     fileFilter: '',
+    fileFilterRegex: false,
+    fileFilterExclude: false,
+    fileFilterError: '',
     activeFile: '',
     filesList: [],
     treeNodes: [],
@@ -73,6 +76,7 @@ function reviewApp() {
     async init() {
       this.setupHeaderObserver();
       this.setupDiffResizeObserver();
+      this.$watch('fileFilter', () => this.updateFileFilter());
       await this.loadConfig();
       await this.loadStatus();
       await this.loadComments();
@@ -319,8 +323,79 @@ function reviewApp() {
       this.treeNodes = nodes;
     },
 
+    compileFileFilterMatcher() {
+      const raw = (this.fileFilter || '').trim();
+      if (!raw) {
+        return { active: false, error: '', test: () => true };
+      }
+      if (this.fileFilterRegex) {
+        try {
+          let pattern = raw;
+          let flags = 'i';
+          const literalMatch = raw.match(/^\/(.+)\/([a-z]*)$/i);
+          if (literalMatch) {
+            pattern = literalMatch[1];
+            flags = literalMatch[2].replace(/[gy]/g, '');
+          }
+          const re = new RegExp(pattern, flags);
+          return { active: true, error: '', test: (p) => re.test(p) };
+        } catch (err) {
+          return { active: false, error: `Invalid regex: ${err.message}`, test: () => true };
+        }
+      }
+      const query = raw.toLowerCase();
+      return { active: true, error: '', test: (p) => p.toLowerCase().includes(query) };
+    },
+
+    updateFileFilter() {
+      const matcher = this.compileFileFilterMatcher();
+      this.fileFilterError = matcher.error;
+      this.applyDiffFileFilter(matcher);
+    },
+
+    toggleFileFilterRegex() {
+      this.fileFilterRegex = !this.fileFilterRegex;
+      this.updateFileFilter();
+    },
+
+    setFileFilterExclude(exclude) {
+      this.fileFilterExclude = Boolean(exclude);
+      this.updateFileFilter();
+    },
+
+    clearFileFilter() {
+      this.fileFilter = '';
+      this.updateFileFilter();
+    },
+
+    applyDiffFileFilter(matcher = null) {
+      if (this.diffMode === 'codebase') return;
+      const m = matcher || this.compileFileFilterMatcher();
+      const wrappers = document.querySelectorAll('#diff-viewer .d2h-file-wrapper');
+      wrappers.forEach(el => {
+        const filePath = el.getAttribute('data-file-path') || el.querySelector('.d2h-file-name')?.textContent?.trim() || '';
+        const visible = !m.active ? true : (this.fileFilterExclude ? !m.test(filePath) : m.test(filePath));
+        el.classList.toggle('filter-hidden', !visible);
+      });
+      this.scheduleSplitRowSync();
+    },
+
+    get matchedFilesCount() {
+      const m = this.compileFileFilterMatcher();
+      if (!m.active) return this.filesList.length;
+      let count = 0;
+      for (const n of this.treeNodes) {
+        if (n.isFolder) continue;
+        const matches = m.test(n.path);
+        const keep = this.fileFilterExclude ? !matches : matches;
+        if (keep) count++;
+      }
+      return count;
+    },
+
     get visibleTreeItems() {
-      if (!this.fileFilter) {
+      const m = this.compileFileFilterMatcher();
+      if (!m.active) {
         const collapsed = new Set(this.treeNodes.filter(n => n.isFolder && !n.expanded).map(n => n.path));
         return this.treeNodes.filter(n => {
           const parts = n.path.split('/');
@@ -333,12 +408,14 @@ function reviewApp() {
         });
       }
 
-      const query = this.fileFilter.toLowerCase().trim();
       const matchingFilePaths = new Set();
       const neededDirPaths = new Set();
 
       for (const n of this.treeNodes) {
-        if (!n.isFolder && n.path.toLowerCase().includes(query)) {
+        if (n.isFolder) continue;
+        const matches = m.test(n.path);
+        const keep = this.fileFilterExclude ? !matches : matches;
+        if (keep) {
           matchingFilePaths.add(n.path);
           const parts = n.path.split('/');
           let prefix = parts[0];
@@ -855,6 +932,7 @@ function reviewApp() {
       this.attachLineListeners();
       this.attachHunkExpanders();
       this.renderExistingComments();
+      this.applyDiffFileFilter();
       this.setupScrollSpy();
       this.scheduleSplitRowSync();
     },

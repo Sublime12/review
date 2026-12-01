@@ -337,14 +337,22 @@ body.resizing-sidebar {
 }
 
 .sidebar-filter-wrapper {
-  position: relative;
   padding: 8px 12px;
   border-bottom: 1px solid var(--gh-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.sidebar-filter-wrapper .search-icon {
+.sidebar-filter-input-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sidebar-filter-input-row .search-icon {
   position: absolute;
-  left: 20px;
+  left: 8px;
   top: 50%;
   transform: translateY(-50%);
   color: var(--gh-text-muted);
@@ -367,9 +375,13 @@ body.resizing-sidebar {
   border-color: var(--gh-link);
 }
 
+.sidebar-filter-input.has-error {
+  border-color: var(--gh-red-text);
+}
+
 .filter-clear-btn {
   position: absolute;
-  right: 18px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
   background: none;
@@ -382,6 +394,90 @@ body.resizing-sidebar {
 
 .filter-clear-btn:hover {
   color: var(--gh-text);
+}
+
+.sidebar-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.filter-mode-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--gh-border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.filter-mode-group .filter-chip {
+  border: none;
+  border-radius: 0;
+}
+
+.filter-mode-group .filter-chip + .filter-chip {
+  border-left: 1px solid var(--gh-border);
+}
+
+.filter-chip {
+  background-color: var(--gh-surface-overlay);
+  border: 1px solid var(--gh-border);
+  color: var(--gh-text-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: all 0.15s ease;
+}
+
+.filter-chip:hover {
+  color: var(--gh-text);
+  background-color: #30363d;
+}
+
+.filter-chip.active {
+  background-color: rgba(56, 139, 253, 0.18);
+  border-color: var(--gh-link);
+  color: var(--gh-link);
+  font-weight: 600;
+}
+
+.filter-regex-btn {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.filter-match-count {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--gh-text-muted);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.filter-error-msg {
+  font-size: 0.73rem;
+  color: var(--gh-red-text);
+  word-break: break-word;
+}
+
+.d2h-file-wrapper.filter-hidden {
+  display: none !important;
+}
+
+.filter-empty-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background-color: var(--gh-surface);
+  border: 1px dashed var(--gh-border);
+  border-radius: 6px;
+  color: var(--gh-text-muted);
+  font-size: 0.85rem;
 }
 
 .tree-container {

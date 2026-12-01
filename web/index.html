@@ -159,14 +159,38 @@
       </div>
 
       <div class="sidebar-filter-wrapper">
-        <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
-          <path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0Z"/>
-        </svg>
-        <input type="text"
-               class="sidebar-filter-input"
-               :placeholder="diffMode === 'codebase' ? 'Filter files...' : 'Filter changed files...'"
-               x-model="fileFilter">
-        <button class="filter-clear-btn" x-show="fileFilter" @click="fileFilter = ''" title="Clear filter">&times;</button>
+        <div class="sidebar-filter-input-row">
+          <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.5 4.5 0 1 0-9 0 4.5 4.5 0 0 0 9 0Z"/>
+          </svg>
+          <input type="text"
+                 class="sidebar-filter-input"
+                 :class="{ 'has-error': !!fileFilterError }"
+                 :placeholder="fileFilterRegex ? 'Regex (e.g. _test\\.go$)' : (diffMode === 'codebase' ? 'Filter files...' : 'Filter changed files...')"
+                 x-model="fileFilter">
+          <button type="button" class="filter-clear-btn" x-show="fileFilter" @click="clearFileFilter()" title="Clear filter">&times;</button>
+        </div>
+        <div class="sidebar-filter-controls">
+          <button type="button"
+                  class="filter-chip filter-regex-btn"
+                  :class="{ 'active': fileFilterRegex }"
+                  @click="toggleFileFilterRegex()"
+                  title="Toggle regex matching">.*</button>
+          <div class="filter-mode-group" role="group" aria-label="Filter mode">
+            <button type="button"
+                    class="filter-chip filter-include-btn"
+                    :class="{ 'active': !fileFilterExclude }"
+                    @click="setFileFilterExclude(false)"
+                    title="Show only matching files">Select</button>
+            <button type="button"
+                    class="filter-chip filter-exclude-btn"
+                    :class="{ 'active': fileFilterExclude }"
+                    @click="setFileFilterExclude(true)"
+                    title="Hide matching files">Hide</button>
+          </div>
+          <span class="filter-match-count" x-show="fileFilter.trim() && !fileFilterError" x-text="matchedFilesCount + '/' + filesList.length" x-cloak></span>
+        </div>
+        <div class="filter-error-msg" x-show="fileFilterError" x-text="fileFilterError" x-cloak></div>
       </div>
 
       <div class="tree-container">
@@ -287,6 +311,11 @@
           </template>
         </div>
       </section>
+
+      <div class="filter-empty-banner" x-show="diffMode !== 'codebase' && !loading && !empty && fileFilter.trim() && !fileFilterError && matchedFilesCount === 0" x-cloak>
+        <span>All files are hidden by the current filter.</span>
+        <button type="button" class="btn btn-secondary btn-sm" @click="clearFileFilter()">Clear filter</button>
+      </div>
 
       <div x-show="loading" style="text-align: center; padding: 40px; color: var(--gh-text-muted);" x-text="diffMode === 'codebase' ? 'Loading Codebase...' : 'Loading Git Diff...'">
       </div>
