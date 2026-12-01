@@ -1771,3 +1771,175 @@ func TestFileFilterRegexSelectAndHide(t *testing.T) {
 		t.Errorf("Expected all %d files restored after clear, got %d", totalFiles, restoredCount)
 	}
 }
+
+func TestAllCommentsModalFlow(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Add general note
+	if err := page.Locator(".add-general-note-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".general-comment-textarea").Fill("Modal test general note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".save-general-note-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".general-comment-card").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Add file-level comment on first file
+	if err := page.Locator(".file-comment-btn").First().Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".inline-file-composer .comment-textarea").Fill("Modal test file note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".inline-file-composer .btn-save").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".rendered-file-comment-card").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Add inline comment
+	if err := getFirstClickableLine(page).Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".inline-comment-row .comment-textarea").Fill("Modal test inline note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".inline-comment-row .btn-save").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".rendered-comment-row").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open All Comments modal
+	if err := page.Locator(".all-comments-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	modal := page.Locator(".comments-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Comments modal did not open: %v", err)
+	}
+
+	if count, err := modal.Locator(".modal-comment-card").Count(); err != nil || count != 3 {
+		t.Fatalf("Expected 3 comment cards in modal, got %d (err=%v)", count, err)
+	}
+	if err := modal.Locator(".modal-snippet-preview").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected code snippet preview in modal: %v", err)
+	}
+
+	// Verify category tabs
+	if err := modal.Locator(".modal-tab-btn:has-text('General')").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := modal.Locator(".modal-comment-card").Count(); count != 1 {
+		t.Errorf("Expected 1 General comment, got %d", count)
+	}
+	if err := modal.Locator(".modal-tab-btn:has-text('File')").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := modal.Locator(".modal-comment-card").Count(); count != 1 {
+		t.Errorf("Expected 1 File comment, got %d", count)
+	}
+	if err := modal.Locator(".modal-tab-btn:has-text('Inline')").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := modal.Locator(".modal-comment-card").Count(); count != 1 {
+		t.Errorf("Expected 1 Inline comment, got %d", count)
+	}
+	if err := modal.Locator(".modal-tab-btn:has-text('All')").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := modal.Locator(".modal-comment-card").Count(); count != 3 {
+		t.Errorf("Expected 3 All comments, got %d", count)
+	}
+
+	// Edit inline comment inside modal and verify sync with main diff view
+	inlineCard := modal.Locator(".modal-comment-card:has-text('Modal test inline note')")
+	if err := inlineCard.Locator(".modal-edit-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.Locator(".modal-edit-textarea").Fill("Edited inline note from modal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.Locator(".modal-save-edit-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.Locator(".modal-comment-card:has-text('Edited inline note from modal')").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Edited comment did not update inside modal: %v", err)
+	}
+	if err := page.Locator(".rendered-comment-row:has-text('Edited inline note from modal')").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Edited comment did not update in diff view: %v", err)
+	}
+
+	// Preview prompt inside modal
+	if err := modal.Locator(".modal-preview-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	previewBox := modal.Locator(".prompt-preview-box")
+	if err := previewBox.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Prompt preview box not visible: %v", err)
+	}
+	previewText, _ := previewBox.TextContent()
+	if !strings.Contains(previewText, "Edited inline note from modal") {
+		t.Errorf("Prompt preview missing edited comment:\n%s", previewText)
+	}
+	if err := modal.Locator(".modal-preview-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Jump to inline comment closes modal and keeps inline comment visible
+	editedCard := modal.Locator(".modal-comment-card:has-text('Edited inline note from modal')")
+	if err := editedCard.Locator(".modal-jump-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Comments modal did not close after Jump: %v", err)
+	}
+	if err := page.Locator(".rendered-comment-row:has-text('Edited inline note from modal')").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Target inline comment row not visible after Jump: %v", err)
+	}
+
+	// Re-open modal, delete one comment, then Clear All with confirmation
+	if err := page.Locator(".all-comments-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.Locator(".modal-delete-btn").First().Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if count, _ := modal.Locator(".modal-comment-card").Count(); count != 2 {
+		t.Fatalf("Expected 2 comments after deleting one, got %d", count)
+	}
+
+	if err := modal.Locator(".modal-clear-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.Locator(".modal-confirm-clear-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := modal.Locator(".modal-empty-state").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected modal empty state after Clear All: %v", err)
+	}
+	if pillText, _ := page.Locator(".all-comments-btn .comments-count-pill").TextContent(); strings.TrimSpace(pillText) != "0" {
+		t.Errorf("Expected comments count pill '0', got %q", pillText)
+	}
+}

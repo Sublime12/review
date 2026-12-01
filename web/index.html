@@ -90,15 +90,20 @@
       </button>
 
       <div class="header-actions">
-        <button class="btn btn-secondary" @click="loadDiff()" :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'">
+        <button type="button" class="btn btn-secondary" @click="loadDiff()" :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'">
           Refresh
         </button>
 
-        <button class="btn btn-blue" @click="saveToFile()" title="Write comments to .review.md in repository root">
+        <button type="button" class="btn btn-secondary all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
+          <span>Comments</span>
+          <span class="comments-count-pill" x-text="comments.length"></span>
+        </button>
+
+        <button type="button" class="btn btn-blue" @click="saveToFile()" title="Write comments to .review.md in repository root">
           Save to .review.md
         </button>
 
-        <button class="btn btn-primary" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
+        <button type="button" class="btn btn-primary" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
           Copy for Agent
           <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
         </button>
@@ -301,12 +306,30 @@
             <div class="existing-comment-card general-comment-card">
               <div class="existing-comment-header">
                 <span><strong>General / Architecture</strong></span>
-                <button type="button"
-                        class="btn btn-danger"
-                        style="padding: 2px 8px; font-size: 0.75rem;"
-                        @click="deleteComment(comment.id)">Delete</button>
+                <div class="existing-comment-actions">
+                  <button type="button"
+                          class="btn btn-secondary btn-xs"
+                          x-show="editingCommentId !== comment.id"
+                          @click="startEditComment(comment)">Edit</button>
+                  <button type="button"
+                          class="btn btn-danger btn-xs"
+                          @click="deleteComment(comment.id)">Delete</button>
+                </div>
               </div>
-              <div class="existing-comment-body" x-text="comment.text"></div>
+              <div class="existing-comment-body" x-show="editingCommentId !== comment.id" x-text="comment.text"></div>
+              <template x-if="editingCommentId === comment.id">
+                <div class="inline-edit-box">
+                  <textarea class="comment-textarea general-edit-textarea"
+                            x-model="editingCommentDraft"
+                            @keydown.ctrl.enter.prevent="submitEditComment(comment)"
+                            @keydown.meta.enter.prevent="submitEditComment(comment)"
+                            @keydown.escape.stop="cancelEditComment()"></textarea>
+                  <div class="comment-actions">
+                    <button type="button" class="btn btn-secondary btn-sm" @click="cancelEditComment()">Cancel</button>
+                    <button type="button" class="btn btn-primary btn-sm" @click="submitEditComment(comment)">Save</button>
+                  </div>
+                </div>
+              </template>
             </div>
           </template>
         </div>
@@ -322,6 +345,138 @@
       <div id="diff-viewer" x-show="!loading"></div>
     </div>
   </main>
+
+  <template x-if="commentsModalOpen">
+    <div class="comments-modal-backdrop" @click.self="closeCommentsModal()">
+      <div class="comments-modal" role="dialog" aria-modal="true" aria-label="All Review Comments">
+        <div class="comments-modal-header">
+          <div class="comments-modal-title">
+            <h2>All Review Comments</h2>
+            <span class="comments-count-pill" x-text="comments.length"></span>
+          </div>
+          <button type="button" class="icon-btn modal-close-btn" @click="closeCommentsModal()" title="Close (Esc)">&times;</button>
+        </div>
+
+        <div class="comments-modal-toolbar">
+          <div class="modal-filter-tabs" role="tablist">
+            <button type="button" class="modal-tab-btn" :class="{ 'active': commentsModalFilter === 'all' }" @click="commentsModalFilter = 'all'; commentsPromptPreview = false">
+              All (<span x-text="comments.length"></span>)
+            </button>
+            <button type="button" class="modal-tab-btn" :class="{ 'active': commentsModalFilter === 'general' }" @click="commentsModalFilter = 'general'; commentsPromptPreview = false">
+              General (<span x-text="commentBreakdown.general"></span>)
+            </button>
+            <button type="button" class="modal-tab-btn" :class="{ 'active': commentsModalFilter === 'file' }" @click="commentsModalFilter = 'file'; commentsPromptPreview = false">
+              File (<span x-text="commentBreakdown.file"></span>)
+            </button>
+            <button type="button" class="modal-tab-btn" :class="{ 'active': commentsModalFilter === 'inline' }" @click="commentsModalFilter = 'inline'; commentsPromptPreview = false">
+              Inline (<span x-text="commentBreakdown.inline"></span>)
+            </button>
+          </div>
+          <button type="button"
+                  class="btn btn-secondary btn-sm modal-preview-btn"
+                  :class="{ 'active': commentsPromptPreview }"
+                  @click="togglePromptPreview()">
+            <span x-text="commentsPromptPreview ? 'Show Comments' : 'Preview Prompt'"></span>
+          </button>
+        </div>
+
+        <div class="comments-modal-body">
+          <template x-if="commentsPromptPreview">
+            <pre class="prompt-preview-box" x-text="promptPreviewText"></pre>
+          </template>
+
+          <template x-if="!commentsPromptPreview">
+            <div class="modal-comments-scroll">
+              <div class="modal-empty-state" x-show="filteredModalComments.length === 0">
+                <p x-text="comments.length === 0 ? 'No comments yet. Click any line number, Comment on file, or + Add General Note to leave feedback.' : 'No comments in this category.'"></p>
+              </div>
+
+              <template x-for="group in groupedModalComments" :key="group.key">
+                <div class="modal-comment-group">
+                  <div class="modal-comment-group-header">
+                    <span class="modal-group-title" x-text="group.label"></span>
+                    <span class="comments-count-pill" x-text="group.items.length"></span>
+                  </div>
+
+                  <template x-for="comment in group.items" :key="comment.id">
+                    <div class="modal-comment-card">
+                      <div class="modal-comment-header">
+                        <button type="button"
+                                class="modal-comment-location"
+                                @click="jumpToComment(comment)"
+                                :title="comment.filePath ? 'Jump to location' : 'Scroll to general notes'">
+                          <span x-text="!comment.filePath ? 'General / Architecture' : (comment.line > 0 ? comment.filePath + ':' + comment.line : comment.filePath + ' (file note)')"></span>
+                        </button>
+                        <div class="existing-comment-actions">
+                          <button type="button"
+                                  class="btn btn-secondary btn-xs modal-jump-btn"
+                                  x-show="comment.filePath"
+                                  @click="jumpToComment(comment)">Jump</button>
+                          <button type="button"
+                                  class="btn btn-secondary btn-xs modal-edit-btn"
+                                  x-show="editingCommentId !== comment.id"
+                                  @click="startEditComment(comment)">Edit</button>
+                          <button type="button"
+                                  class="btn btn-danger btn-xs modal-delete-btn"
+                                  @click="deleteComment(comment.id)">Delete</button>
+                        </div>
+                      </div>
+
+                      <template x-if="comment.snippet && comment.snippet.length > 0">
+                        <div class="modal-snippet-preview">
+                          <template x-for="sLine in comment.snippet" :key="sLine.lineNumber">
+                            <div class="modal-snippet-line" :class="{ 'is-target': sLine.isTarget }">
+                              <span class="modal-snippet-num" x-text="sLine.lineNumber"></span>
+                              <span class="modal-snippet-code" x-text="sLine.content"></span>
+                            </div>
+                          </template>
+                        </div>
+                      </template>
+
+                      <div class="modal-comment-body" x-show="editingCommentId !== comment.id" x-text="comment.text"></div>
+
+                      <template x-if="editingCommentId === comment.id">
+                        <div class="inline-edit-box">
+                          <textarea class="comment-textarea modal-edit-textarea"
+                                    x-model="editingCommentDraft"
+                                    @keydown.ctrl.enter.prevent="submitEditComment(comment)"
+                                    @keydown.meta.enter.prevent="submitEditComment(comment)"
+                                    @keydown.escape.stop="cancelEditComment()"></textarea>
+                          <div class="comment-actions">
+                            <button type="button" class="btn btn-secondary btn-sm" @click="cancelEditComment()">Cancel</button>
+                            <button type="button" class="btn btn-primary btn-sm modal-save-edit-btn" @click="submitEditComment(comment)">Save</button>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+        </div>
+
+        <div class="comments-modal-footer">
+          <div class="comments-modal-footer-left">
+            <button type="button"
+                    class="btn btn-secondary btn-sm modal-clear-btn"
+                    x-show="!confirmClearAll"
+                    :disabled="comments.length === 0"
+                    @click="confirmClearAll = true">Clear All</button>
+            <div class="modal-confirm-clear" x-show="confirmClearAll">
+              <span>Delete all comments?</span>
+              <button type="button" class="btn btn-danger btn-sm modal-confirm-clear-btn" @click="clearAllComments()">Confirm Clear All</button>
+              <button type="button" class="btn btn-secondary btn-sm" @click="confirmClearAll = false">Cancel</button>
+            </div>
+          </div>
+          <div class="comments-modal-footer-right">
+            <button type="button" class="btn btn-secondary btn-sm modal-save-btn" :disabled="comments.length === 0" @click="saveToFile()">Export .review.md</button>
+            <button type="button" class="btn btn-primary btn-sm modal-copy-btn" :disabled="comments.length === 0" @click="copyPrompt()">Copy Prompt</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
 
   <div class="toast" x-show="toastVisible" x-text="toastMessage" x-cloak></div>
 

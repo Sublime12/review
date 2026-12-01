@@ -28,8 +28,21 @@ function reviewApp() {
     codebaseFile: null,
     generalComposerOpen: false,
     generalDraft: '',
+    commentsModalOpen: false,
+    commentsModalFilter: 'all',
+    commentsPromptPreview: false,
+    promptPreviewText: '',
+    confirmClearAll: false,
+    editingCommentId: null,
+    editingCommentDraft: '',
     viewedFiles: {},
     scrollSpyPausedUntil: 0,
+    loadRequestId: 0,
+    userChangedDiffMode: false,
+    userChangedViewMode: false,
+    userChangedContext: false,
+    userChangedWrap: false,
+    userChangedSidebar: false,
     scrollObserver: null,
     diffResizeObserver: null,
     splitSyncRaf: null,
@@ -39,6 +52,43 @@ function reviewApp() {
     get generalComments() {
       if (!this.comments || !this.comments.length) return [];
       return this.comments.filter(c => !c.filePath);
+    },
+
+    get commentBreakdown() {
+      const counts = { general: 0, file: 0, inline: 0 };
+      for (const c of (this.comments || [])) {
+        if (!c.filePath) counts.general++;
+        else if (c.line <= 0) counts.file++;
+        else counts.inline++;
+      }
+      return counts;
+    },
+
+    get filteredModalComments() {
+      const list = this.comments || [];
+      switch (this.commentsModalFilter) {
+        case 'general': return list.filter(c => !c.filePath);
+        case 'file': return list.filter(c => c.filePath && c.line <= 0);
+        case 'inline': return list.filter(c => c.filePath && c.line > 0);
+        default: return list;
+      }
+    },
+
+    get groupedModalComments() {
+      const groupsMap = new Map();
+      for (const c of this.filteredModalComments) {
+        const key = c.filePath ? `file:${c.filePath}` : '__general__';
+        if (!groupsMap.has(key)) {
+          groupsMap.set(key, {
+            key,
+            filePath: c.filePath || '',
+            label: c.filePath || 'General / Architecture Notes',
+            items: []
+          });
+        }
+        groupsMap.get(key).items.push(c);
+      }
+      return Array.from(groupsMap.values());
     },
 
     get totalAddedLines() {
@@ -80,7 +130,9 @@ function reviewApp() {
       await this.loadConfig();
       await this.loadStatus();
       await this.loadComments();
-      await this.loadDiff();
+      if (this.loadRequestId === 0) {
+        await this.loadDiff();
+      }
     },
 
     setupDiffResizeObserver() {
@@ -122,16 +174,16 @@ function reviewApp() {
         const res = await fetch('/api/config');
         if (res.ok) {
           const cfg = await res.json();
-          if (cfg.viewMode) this.viewMode = cfg.viewMode;
-          if (cfg.diffMode) this.diffMode = cfg.diffMode;
-          if (typeof cfg.sidebarOpen === 'boolean') this.sidebarOpen = cfg.sidebarOpen;
+          if (cfg.viewMode && !this.userChangedViewMode) this.viewMode = cfg.viewMode;
+          if (cfg.diffMode && !this.userChangedDiffMode) this.diffMode = cfg.diffMode;
+          if (typeof cfg.sidebarOpen === 'boolean' && !this.userChangedSidebar) this.sidebarOpen = cfg.sidebarOpen;
           if (typeof cfg.sidebarWidth === 'number' && cfg.sidebarWidth >= 160 && cfg.sidebarWidth <= 800) {
             this.sidebarWidth = cfg.sidebarWidth;
           }
-          if (typeof cfg.contextLines === 'number' && cfg.contextLines > 0) {
+          if (typeof cfg.contextLines === 'number' && cfg.contextLines > 0 && !this.userChangedContext) {
             this.contextLines = cfg.contextLines;
           }
-          if (typeof cfg.wrapLines === 'boolean') {
+          if (typeof cfg.wrapLines === 'boolean' && !this.userChangedWrap) {
             this.wrapLines = cfg.wrapLines;
           }
         }
@@ -160,6 +212,7 @@ function reviewApp() {
     },
 
     toggleWrapLines() {
+      this.userChangedWrap = true;
       this.wrapLines = !this.wrapLines;
       this.saveConfig();
       this.scheduleSplitRowSync();
@@ -234,6 +287,7 @@ function reviewApp() {
     },
 
     toggleSidebar() {
+      this.userChangedSidebar = true;
       this.sidebarOpen = !this.sidebarOpen;
       this.saveConfig();
     },
@@ -591,7 +645,7 @@ function reviewApp() {
         if (data.ref) {
           this.ref = data.ref;
         }
-        if (data.mode) {
+        if (data.mode && !this.userChangedDiffMode) {
           this.diffMode = data.mode;
         }
       } catch (err) {
@@ -612,6 +666,7 @@ function reviewApp() {
       if (this.diffMode === 'codebase') {
         return await this.loadCodebaseFiles();
       }
+      const reqId = ++this.loadRequestId;
       this.codebaseFile = null;
       this.codebaseTotalLines = 0;
       this.loading = true;
@@ -619,15 +674,19 @@ function reviewApp() {
         const refParam = this.ref ? `&ref=${encodeURIComponent(this.ref.trim())}` : '&ref=';
         const res = await fetch(`/api/diff?mode=${this.diffMode}&context=${this.contextLines}${refParam}`);
         const data = await res.json();
+        if (reqId !== this.loadRequestId) return;
         this.diffText = data.diff || '';
         this.fileTotalLines = data.fileLines || {};
         this.empty = !this.diffText.trim();
         this.renderDiff();
       } catch (err) {
+        if (reqId !== this.loadRequestId) return;
         console.error('Error fetching diff:', err);
         this.empty = true;
       } finally {
-        this.loading = false;
+        if (reqId === this.loadRequestId) {
+          this.loading = false;
+        }
       }
     },
 
@@ -653,10 +712,12 @@ function reviewApp() {
     },
 
     async loadCodebaseFiles() {
+      const reqId = ++this.loadRequestId;
       this.loading = true;
       try {
         const res = await fetch('/api/codebase/files');
         const data = await res.json();
+        if (reqId !== this.loadRequestId) return;
         const files = Array.isArray(data.files) ? data.files : [];
         const fileLines = data.fileLines || {};
         const binaryFiles = data.binaryFiles || {};
@@ -697,14 +758,17 @@ function reviewApp() {
         }
         await this.openCodebaseFile(target);
       } catch (err) {
+        if (reqId !== this.loadRequestId) return;
         console.error('Error fetching codebase files:', err);
         this.empty = true;
       } finally {
-        this.loading = false;
+        if (reqId === this.loadRequestId) {
+          this.loading = false;
+        }
       }
     },
 
-    async openCodebaseFile(filePath) {
+    async openCodebaseFile(filePath, targetLine = 0) {
       if (!filePath) return;
       try {
         const res = await fetch(`/api/codebase/file?path=${encodeURIComponent(filePath)}`);
@@ -717,10 +781,33 @@ function reviewApp() {
         this.codebaseFile = data;
         this.fileTotalLines[filePath] = data.totalLines || 0;
         this.renderCodebaseFile(data);
+        if (targetLine > 0) {
+          const rows = document.querySelectorAll('.codebase-line-row');
+          for (const row of rows) {
+            const num = row.querySelector('.line-num2');
+            if (num && parseInt(num.textContent.trim(), 10) === targetLine) {
+              row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              this.flashHighlight(row);
+              break;
+            }
+          }
+        } else {
+          window.scrollTo({ top: 0, behavior: 'instant' });
+        }
       } catch (err) {
         console.error('Error loading codebase file:', err);
         this.showToast(`Failed to load ${filePath}`);
       }
+    },
+
+    flashHighlight(el) {
+      if (!el) return;
+      el.classList.remove('line-jump-highlight');
+      void el.offsetWidth;
+      el.classList.add('line-jump-highlight');
+      setTimeout(() => {
+        el.classList.remove('line-jump-highlight');
+      }, 1900);
     },
 
     renderCodebaseFile(fileData) {
@@ -825,12 +912,14 @@ function reviewApp() {
     },
 
     switchView(mode) {
+      this.userChangedViewMode = true;
       this.viewMode = mode;
       this.saveConfig();
       this.renderDiff();
     },
 
     switchDiffMode(mode) {
+      this.userChangedDiffMode = true;
       this.diffMode = mode;
       this.viewedFiles = {};
       this.saveConfig();
@@ -838,6 +927,7 @@ function reviewApp() {
     },
 
     switchContextLines(lines) {
+      this.userChangedContext = true;
       this.contextLines = parseInt(lines, 10) || 3;
       this.saveConfig();
       this.loadDiff();
@@ -1884,10 +1974,204 @@ function reviewApp() {
       try {
         await fetch(`/api/comments?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
         this.comments = this.comments.filter(c => c.id !== id);
+        if (this.editingCommentId === id) {
+          this.cancelEditComment();
+        }
+        if (this.comments.length === 0) {
+          this.confirmClearAll = false;
+        }
         this.renderExistingComments();
+        if (this.commentsPromptPreview) {
+          await this.refreshPromptPreview();
+        }
         this.showToast('Comment deleted');
       } catch (err) {
         console.error('Error deleting comment:', err);
+      }
+    },
+
+    async updateComment(comment, newText) {
+      const trimmed = (newText || '').trim();
+      if (!trimmed) return false;
+      try {
+        const res = await fetch('/api/comments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: comment.id,
+            filePath: comment.filePath,
+            line: comment.line,
+            text: trimmed
+          })
+        });
+        if (!res.ok) {
+          this.showToast('Failed to update comment');
+          return false;
+        }
+        const updated = await res.json();
+        this.comments = this.comments.map(c => c.id === updated.id ? updated : c);
+        this.renderExistingComments();
+        if (this.commentsPromptPreview) {
+          await this.refreshPromptPreview();
+        }
+        this.showToast('Comment updated');
+        return true;
+      } catch (err) {
+        console.error('Error updating comment:', err);
+        this.showToast('Failed to update comment');
+        return false;
+      }
+    },
+
+    openCommentsModal() {
+      this.commentsModalOpen = true;
+      this.confirmClearAll = false;
+      this.commentsPromptPreview = false;
+      this.editingCommentId = null;
+    },
+
+    closeCommentsModal() {
+      this.commentsModalOpen = false;
+      this.confirmClearAll = false;
+      this.editingCommentId = null;
+    },
+
+    async refreshPromptPreview() {
+      try {
+        const res = await fetch('/api/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ saveToFile: false })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          this.promptPreviewText = data.prompt || '';
+        }
+      } catch (err) {
+        console.error('Error previewing prompt:', err);
+      }
+    },
+
+    async togglePromptPreview() {
+      this.commentsPromptPreview = !this.commentsPromptPreview;
+      if (this.commentsPromptPreview) {
+        await this.refreshPromptPreview();
+      }
+    },
+
+    startEditComment(comment) {
+      this.editingCommentId = comment.id;
+      this.editingCommentDraft = comment.text;
+      this.$nextTick(() => {
+        const ta = document.querySelector('.modal-edit-textarea, .general-edit-textarea');
+        if (ta) ta.focus();
+      });
+    },
+
+    cancelEditComment() {
+      this.editingCommentId = null;
+      this.editingCommentDraft = '';
+    },
+
+    async submitEditComment(comment) {
+      const ok = await this.updateComment(comment, this.editingCommentDraft);
+      if (ok) {
+        this.cancelEditComment();
+      }
+    },
+
+    async clearAllComments() {
+      try {
+        const res = await fetch('/api/clear', { method: 'POST' });
+        if (!res.ok) {
+          this.showToast('Failed to clear comments');
+          return;
+        }
+        this.comments = [];
+        this.confirmClearAll = false;
+        this.editingCommentId = null;
+        this.promptPreviewText = 'No review comments provided.';
+        this.renderExistingComments();
+        this.showToast('Cleared all comments');
+      } catch (err) {
+        console.error('Error clearing comments:', err);
+        this.showToast('Failed to clear comments');
+      }
+    },
+
+    async jumpToComment(comment) {
+      this.closeCommentsModal();
+      if (!comment.filePath) {
+        const generalEl = document.querySelector('.general-notes-section');
+        if (generalEl) {
+          this.scrollElementBelowHeader(generalEl, 'smooth');
+          this.flashHighlight(generalEl);
+        }
+        return;
+      }
+
+      if (this.diffMode === 'codebase') {
+        await this.openCodebaseFile(comment.filePath, comment.line);
+        if (comment.line <= 0) {
+          const fileNotes = document.querySelector('.file-level-comments-container') || document.querySelector('.d2h-file-header');
+          this.flashHighlight(fileNotes);
+        }
+        return;
+      }
+
+      const fileEl = document.querySelector(`[data-file-path="${CSS.escape(comment.filePath)}"]`);
+      if (!fileEl) {
+        this.showToast(`File ${comment.filePath} is not in the current diff view`);
+        return;
+      }
+
+      if (fileEl.classList.contains('filter-hidden')) {
+        this.clearFileFilter();
+      }
+
+      if (fileEl.classList.contains('is-viewed') || fileEl.querySelector('.d2h-d-none')) {
+        this.applyFileCollapsedState(fileEl, false);
+        this.viewedFiles = { ...this.viewedFiles, [comment.filePath]: false };
+        this.scheduleSplitRowSync(fileEl);
+      }
+
+      this.activeFile = comment.filePath;
+      this.scrollSpyPausedUntil = Date.now() + 500;
+
+      if (comment.line <= 0) {
+        this.scrollElementBelowHeader(fileEl, 'smooth');
+        const notesEl = fileEl.querySelector('.file-level-comments-container') || fileEl.querySelector('.d2h-file-header');
+        this.flashHighlight(notesEl);
+        return;
+      }
+
+      let targetRow = null;
+      const sideDiffs = fileEl.querySelectorAll('.d2h-file-side-diff');
+      if (sideDiffs.length >= 2) {
+        for (const pane of [sideDiffs[1], sideDiffs[0]]) {
+          for (const el of pane.querySelectorAll('.d2h-code-side-linenumber')) {
+            if (extractLineNumber(el) === comment.line) {
+              targetRow = el.closest('tr');
+              break;
+            }
+          }
+          if (targetRow) break;
+        }
+      } else {
+        for (const el of fileEl.querySelectorAll('.d2h-code-linenumber')) {
+          if (extractLineNumber(el) === comment.line) {
+            targetRow = el.closest('tr');
+            break;
+          }
+        }
+      }
+
+      if (targetRow) {
+        targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        this.flashHighlight(targetRow);
+      } else {
+        this.scrollElementBelowHeader(fileEl, 'smooth');
+        this.showToast(`Line ${comment.line} in ${comment.filePath} is outside current diff hunks`);
       }
     },
 
@@ -1897,10 +2181,59 @@ function reviewApp() {
       card.innerHTML = `
         <div class="existing-comment-header">
           <span><strong>${escapeHtml(headerLabel)}</strong></span>
-          <button type="button" class="btn btn-danger" style="padding: 2px 8px; font-size: 0.75rem;" data-id="${escapeHtml(comment.id)}">Delete</button>
+          <div class="existing-comment-actions">
+            <button type="button" class="btn btn-secondary btn-xs btn-edit-comment">Edit</button>
+            <button type="button" class="btn btn-danger btn-xs btn-delete-comment" data-id="${escapeHtml(comment.id)}">Delete</button>
+          </div>
         </div>
         <div class="existing-comment-body">${escapeHtml(comment.text)}</div>
       `;
+
+      const editBtn = card.querySelector('.btn-edit-comment');
+      const bodyEl = card.querySelector('.existing-comment-body');
+      editBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (card.querySelector('.inline-edit-box')) return;
+
+        editBtn.style.display = 'none';
+        bodyEl.style.display = 'none';
+
+        const editBox = document.createElement('div');
+        editBox.className = 'inline-edit-box';
+        editBox.innerHTML = `
+          <textarea class="comment-textarea"></textarea>
+          <div class="comment-actions">
+            <button type="button" class="btn btn-secondary btn-sm btn-cancel-edit">Cancel</button>
+            <button type="button" class="btn btn-primary btn-sm btn-save-edit">Save</button>
+          </div>
+        `;
+        const textarea = editBox.querySelector('textarea');
+        textarea.value = comment.text;
+        const closeEdit = () => {
+          editBox.remove();
+          bodyEl.style.display = '';
+          editBtn.style.display = '';
+        };
+        const saveEdit = async () => {
+          const val = textarea.value.trim();
+          if (!val) return;
+          await this.updateComment(comment, val);
+        };
+        editBox.querySelector('.btn-cancel-edit').addEventListener('click', closeEdit);
+        editBox.querySelector('.btn-save-edit').addEventListener('click', saveEdit);
+        textarea.addEventListener('keydown', (ev) => {
+          if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+            ev.preventDefault();
+            saveEdit();
+          } else if (ev.key === 'Escape') {
+            ev.stopPropagation();
+            closeEdit();
+          }
+        });
+        card.appendChild(editBox);
+        textarea.focus();
+      });
+
       return card;
     },
 
@@ -1919,7 +2252,7 @@ function reviewApp() {
           if (comment.line <= 0) {
             if (fileLevelContainer) {
               const card = this.createCommentCardElement(comment, 'File Note', 'rendered-file-comment-card');
-              const delBtn = card.querySelector('button');
+              const delBtn = card.querySelector('.btn-delete-comment');
               if (delBtn) {
                 delBtn.addEventListener('click', async () => {
                   await this.deleteComment(comment.id);
@@ -2009,7 +2342,7 @@ function reviewApp() {
         ro.observe(commentRow);
       }
 
-      const delBtn = commentRow.querySelector('button');
+      const delBtn = commentRow.querySelector('.btn-delete-comment');
       if (delBtn) {
         delBtn.addEventListener('click', async () => {
           if (ro) ro.disconnect();
