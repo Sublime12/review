@@ -18,13 +18,12 @@
     <div class="brand">
       <h1>Local Code Review</h1>
       <span class="branch-badge" x-text="branch"></span>
-      <span class="branch-badge ref-badge" x-show="ref" x-text="'ref: ' + ref" x-cloak></span>
+      <span class="branch-badge ref-badge" x-show="ref && diffMode !== 'codebase'" x-text="'ref: ' + ref" x-cloak></span>
       <span class="lines-summary-badge" x-show="!loading && filesList.length > 0" x-cloak>
         <template x-if="diffMode !== 'codebase'">
           <span class="lines-summary-inner">
             <span class="diff-stat-add" x-text="'+' + totalAddedLines.toLocaleString()"></span>
             <span class="diff-stat-del" x-text="'-' + totalDeletedLines.toLocaleString()"></span>
-            <span class="lines-summary-muted" x-text="'(' + totalUpdatedLines.toLocaleString() + ' lines updated)'"></span>
           </span>
         </template>
         <template x-if="diffMode === 'codebase'">
@@ -35,59 +34,67 @@
 
     <div class="header-controls">
       <button class="btn btn-secondary sidebar-toggle-btn" @click="toggleSidebar()" :class="{ 'active': sidebarOpen }" :title="sidebarOpen ? 'Hide file tree' : 'Show file tree'">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
           <path d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 13.25 15H2.75A1.75 1.75 0 0 1 1 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .066.026.13.073.177l.177.073h3.5V2.5Zm5 0v11h5.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25Z"/>
         </svg>
         <span>Files</span>
         <span class="files-badge" x-text="filesList.length"></span>
       </button>
 
-      <label style="font-size: 0.85rem; color: var(--gh-text-muted);">Mode:</label>
-      <select class="select-input mode-select" x-model="diffMode" @change="switchDiffMode($event.target.value)">
-        <option value="all">Uncommitted (Working Tree + Staged)</option>
-        <option value="unstaged">Unstaged Only</option>
-        <option value="staged">Staged Only</option>
-        <option value="branch">Compare Ref / Branch</option>
-        <option value="codebase">Full Codebase (No Diff)</option>
-      </select>
+      <div class="control-group">
+        <label>Mode:</label>
+        <select class="select-input mode-select" x-model="diffMode" @change="switchDiffMode($event.target.value)">
+          <option value="all">Uncommitted</option>
+          <option value="unstaged">Unstaged</option>
+          <option value="staged">Staged</option>
+          <option value="branch">Compare Ref</option>
+          <option value="codebase">Full Codebase</option>
+        </select>
+      </div>
 
       <input type="text"
              class="select-input ref-input"
-             placeholder="Ref (e.g. main, HEAD~1)"
+             placeholder="Ref (e.g. main)"
              title="Git ref or branch to compare against"
              x-show="diffMode !== 'codebase'"
              x-model="ref"
              @change="applyRef()"
              @keydown.enter="applyRef()">
 
-      <label x-show="diffMode !== 'codebase'" style="font-size: 0.85rem; color: var(--gh-text-muted); margin-left: 8px;">View:</label>
-      <select x-show="diffMode !== 'codebase'" class="select-input" x-model="viewMode" @change="switchView($event.target.value)">
-        <option value="line-by-line">Unified</option>
-        <option value="side-by-side">Split (Side-by-Side)</option>
-      </select>
+      <div class="control-group" x-show="diffMode !== 'codebase'">
+        <label>View:</label>
+        <select class="select-input" x-model="viewMode" @change="switchView($event.target.value)">
+          <option value="line-by-line">Unified</option>
+          <option value="side-by-side">Split</option>
+        </select>
+      </div>
 
-      <label x-show="diffMode !== 'codebase'" style="font-size: 0.85rem; color: var(--gh-text-muted); margin-left: 8px;">Context:</label>
-      <select x-show="diffMode !== 'codebase'" class="select-input context-select" x-model.number="contextLines" @change="switchContextLines($event.target.value)">
-        <option value="3">3 lines</option>
-        <option value="10">10 lines</option>
-        <option value="25">25 lines</option>
-        <option value="50">50 lines</option>
-        <option value="100">100 lines</option>
-        <option value="100000">Full file</option>
-      </select>
+      <div class="control-group" x-show="diffMode !== 'codebase'">
+        <label>Context:</label>
+        <select class="select-input context-select" x-model.number="contextLines" @change="switchContextLines($event.target.value)">
+          <option value="3">3 lines</option>
+          <option value="10">10 lines</option>
+          <option value="25">25 lines</option>
+          <option value="50">50 lines</option>
+          <option value="100">100 lines</option>
+          <option value="100000">Full file</option>
+        </select>
+      </div>
 
-      <button class="btn btn-secondary" @click="loadDiff()" :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'">
-        Refresh
-      </button>
+      <div class="header-actions">
+        <button class="btn btn-secondary" @click="loadDiff()" :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'">
+          Refresh
+        </button>
 
-      <button class="btn btn-blue" @click="saveToFile()" title="Write comments to .review.md in repository root">
-        Save to .review.md
-      </button>
+        <button class="btn btn-blue" @click="saveToFile()" title="Write comments to .review.md in repository root">
+          Save to .review.md
+        </button>
 
-      <button class="btn btn-primary" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
-        Copy for Agent
-        <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
-      </button>
+        <button class="btn btn-primary" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
+          Copy for Agent
+          <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -183,7 +190,10 @@
                 <span class="tree-name file-name" x-text="item.name"></span>
                 <div class="file-meta">
                   <span class="comment-bubble" x-show="getFileCommentsCount(item.path) > 0" :title="getFileCommentsCount(item.path) + ' comment(s)'">
-                    💬 <span x-text="getFileCommentsCount(item.path)"></span>
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor">
+                      <path d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.573 2.573A1.458 1.458 0 0 1 4 13.543V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/>
+                    </svg>
+                    <span x-text="getFileCommentsCount(item.path)"></span>
                   </span>
                   <span class="diff-stat-add" x-show="item.addedLines > 0" x-text="'+' + item.addedLines"></span>
                   <span class="diff-stat-del" x-show="item.deletedLines > 0" x-text="'-' + item.deletedLines"></span>
@@ -195,7 +205,7 @@
           </div>
         </template>
         <div class="tree-empty" x-show="visibleTreeItems.length === 0">
-          No files match filter
+          <span x-text="loading ? 'Loading files...' : (filesList.length === 0 ? (diffMode === 'codebase' ? 'No files found' : 'No changed files') : 'No files match filter')"></span>
         </div>
       </div>
     </aside>

@@ -1310,3 +1310,103 @@ func TestCodebaseStartupFlagAndFileSwitching(t *testing.T) {
 		t.Fatalf("Persisted inline comment not restored after switching back: %v", err)
 	}
 }
+
+func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Diff files did not load: %v", err)
+	}
+
+	viewports := []struct {
+		width  int
+		height int
+	}{
+		{1440, 900},
+		{1280, 800},
+		{1024, 768},
+	}
+
+	for _, vp := range viewports {
+		if err := page.SetViewportSize(vp.width, vp.height); err != nil {
+			t.Fatalf("Failed to set viewport %dx%d: %v", vp.width, vp.height, err)
+		}
+		time.Sleep(150 * time.Millisecond)
+
+		res, err := page.Evaluate(`() => {
+			const header = document.querySelector('.top-header');
+			const selectors = [
+				'.brand > h1',
+				'.brand > .branch-badge',
+				'.brand > .lines-summary-badge',
+				'.header-controls .sidebar-toggle-btn',
+				'.header-controls .control-group',
+				'.header-controls .ref-input',
+				'.header-controls .header-actions > button',
+				'.header-controls > button:not(.sidebar-toggle-btn)'
+			];
+			const items = [];
+			for (const sel of selectors) {
+				for (const el of header.querySelectorAll(sel)) {
+					const st = window.getComputedStyle(el);
+					if (st.display === 'none' || st.visibility === 'hidden') continue;
+					const r = el.getBoundingClientRect();
+					if (r.width === 0 && r.height === 0) continue;
+					items.push({
+						label: (el.textContent || el.value || sel).trim().replace(/\s+/g, ' ').slice(0, 30),
+						left: r.left,
+						top: r.top,
+						right: r.right,
+						bottom: r.bottom,
+						width: r.width,
+						height: r.height
+					});
+				}
+			}
+			const overlaps = [];
+			for (let i = 0; i < items.length; i++) {
+				for (let j = i + 1; j < items.length; j++) {
+					const a = items[i];
+					const b = items[j];
+					const intersects = !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5);
+					if (intersects) {
+						overlaps.push(a.label + ' <-> ' + b.label);
+					}
+				}
+			}
+			return {
+				docScrollW: document.documentElement.scrollWidth,
+				viewportW: window.innerWidth,
+				headerBottom: header.getBoundingClientRect().bottom,
+				outOfBounds: items.filter(it => it.left < -1 || it.right > window.innerWidth + 1 || it.bottom > header.getBoundingClientRect().bottom + 1),
+				overlaps: overlaps,
+				tallItems: items.filter(it => it.height > 42)
+			};
+		}`)
+		if err != nil {
+			t.Fatalf("Viewport %dx%d evaluate failed: %v", vp.width, vp.height, err)
+		}
+
+		data := res.(map[string]interface{})
+		docScrollW := toFloat64(data["docScrollW"])
+		viewportW := toFloat64(data["viewportW"])
+		if docScrollW > viewportW+1 {
+			t.Errorf("%dx%d: document overflows horizontally (scrollWidth=%v > innerWidth=%v)", vp.width, vp.height, docScrollW, viewportW)
+		}
+		if oob, ok := data["outOfBounds"].([]interface{}); ok && len(oob) > 0 {
+			t.Errorf("%dx%d: header items out of bounds: %+v", vp.width, vp.height, oob)
+		}
+		if ov, ok := data["overlaps"].([]interface{}); ok && len(ov) > 0 {
+			t.Errorf("%dx%d: header items overlap: %+v", vp.width, vp.height, ov)
+		}
+		if tall, ok := data["tallItems"].([]interface{}); ok && len(tall) > 0 {
+			t.Errorf("%dx%d: header items unexpectedly wrapped multi-line inside control: %+v", vp.width, vp.height, tall)
+		}
+	}
+}

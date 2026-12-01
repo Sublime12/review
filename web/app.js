@@ -62,6 +62,7 @@ function reviewApp() {
         document.documentElement.style.setProperty('--top-header-height', `${h}px`);
       };
       updateHeight();
+      window.addEventListener('resize', updateHeight);
       if (typeof ResizeObserver !== 'undefined') {
         const ro = new ResizeObserver(updateHeight);
         ro.observe(header);
