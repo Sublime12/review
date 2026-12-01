@@ -107,6 +107,10 @@
           Copy for Agent
           <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
         </button>
+
+        <button type="button" class="btn btn-secondary shortcuts-help-btn" @click="shortcutsModalOpen = !shortcutsModalOpen" title="Keyboard shortcuts (?)">
+          ?
+        </button>
       </div>
     </div>
   </header>
@@ -335,7 +339,7 @@
         </div>
       </section>
 
-      <div class="filter-empty-banner" x-show="diffMode !== 'codebase' && !loading && !empty && fileFilter.trim() && !fileFilterError && matchedFilesCount === 0" x-cloak>
+      <div class="filter-empty-banner" x-show="diffMode !== 'codebase' && !loading && !empty && !diffError && fileFilter.trim() && !fileFilterError && matchedFilesCount === 0" x-cloak>
         <span>All files are hidden by the current filter.</span>
         <button type="button" class="btn btn-secondary btn-sm" @click="clearFileFilter()">Clear filter</button>
       </div>
@@ -472,6 +476,32 @@
           <div class="comments-modal-footer-right">
             <button type="button" class="btn btn-secondary btn-sm modal-save-btn" :disabled="comments.length === 0" @click="saveToFile()">Export .review.md</button>
             <button type="button" class="btn btn-primary btn-sm modal-copy-btn" :disabled="comments.length === 0" @click="copyPrompt()">Copy Prompt</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <template x-if="shortcutsModalOpen">
+    <div class="comments-modal-backdrop shortcuts-modal-backdrop" @click.self="shortcutsModalOpen = false">
+      <div class="comments-modal shortcuts-modal" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
+        <div class="comments-modal-header">
+          <div class="comments-modal-title">
+            <h2>Keyboard Shortcuts</h2>
+          </div>
+          <button type="button" class="icon-btn modal-close-btn" @click="shortcutsModalOpen = false" title="Close (Esc)">&times;</button>
+        </div>
+        <div class="comments-modal-body">
+          <div class="shortcuts-list">
+            <div class="shortcut-row"><kbd>j</kbd><span>Next file</span></div>
+            <div class="shortcut-row"><kbd>k</kbd><span>Previous file</span></div>
+            <div class="shortcut-row"><kbd>v</kbd><span>Toggle current file Viewed (and open next)</span></div>
+            <div class="shortcut-row"><kbd>/</kbd><span>Focus file filter</span></div>
+            <div class="shortcut-row"><kbd>c</kbd><span>Open / close All Comments popup</span></div>
+            <div class="shortcut-row"><kbd>w</kbd><span>Toggle line wrapping</span></div>
+            <div class="shortcut-row"><kbd>?</kbd><span>Show / hide keyboard shortcuts</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Enter</kbd><span>Save active comment</span></div>
+            <div class="shortcut-row"><kbd>Esc</kbd><span>Close dialog or cancel active editor</span></div>
           </div>
         </div>
       </div>

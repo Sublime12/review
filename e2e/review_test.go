@@ -1943,3 +1943,182 @@ func TestAllCommentsModalFlow(t *testing.T) {
 		t.Errorf("Expected comments count pill '0', got %q", pillText)
 	}
 }
+
+func TestInvalidRefErrorState(t *testing.T) {
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	refInput := page.Locator("input.ref-input")
+	if err := refInput.Fill("nonexistent_ref_xyz"); err != nil {
+		t.Fatal(err)
+	}
+	if err := refInput.Press("Enter"); err != nil {
+		t.Fatal(err)
+	}
+
+	errState := page.Locator(".error-state")
+	if err := errState.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected .error-state for invalid ref: %v", err)
+	}
+	errText, _ := errState.TextContent()
+	if !strings.Contains(errText, "Failed to load git diff") || strings.Contains(errText, "No changes detected") {
+		t.Errorf("Unexpected error state text: %q", errText)
+	}
+
+	if err := page.Locator(".clear-ref-error-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected diff files to reload after Clear ref: %v", err)
+	}
+}
+
+func TestKeyboardShortcutsAndCopyPath(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").Nth(1).WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	// '/' focuses filter input and 'Escape' blurs it
+	if err := page.Keyboard().Press("/"); err != nil {
+		t.Fatal(err)
+	}
+	focused, err := page.Evaluate(`() => document.activeElement?.classList.contains('sidebar-filter-input') || false`)
+	if err != nil || focused != true {
+		t.Fatalf("Expected '/' to focus sidebar-filter-input, got %v (err=%v)", focused, err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	afterEscTag, _ := page.Evaluate(`() => document.activeElement?.tagName + ':' + document.activeElement?.className`)
+	if afterEscTag != "BODY:" && strings.HasPrefix(fmt.Sprint(afterEscTag), "INPUT:") {
+		t.Fatalf("Expected Escape to blur sidebar-filter-input, activeElement is %v", afterEscTag)
+	}
+
+	// 'w' toggles wrap-lines
+	beforeWrap, _ := page.Evaluate(`() => document.body.classList.contains('wrap-lines')`)
+	if err := page.Keyboard().Press("w"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	afterWrap, _ := page.Evaluate(`() => document.body.classList.contains('wrap-lines')`)
+	if beforeWrap == afterWrap {
+		t.Errorf("Expected 'w' shortcut to toggle wrap-lines, remained %v", afterWrap)
+	}
+	_ = page.Keyboard().Press("w")
+
+	// 'c' opens and closes All Comments modal
+	if err := page.Keyboard().Press("c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".comments-modal").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected 'c' to open comments modal: %v", err)
+	}
+	if err := page.Keyboard().Press("c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".comments-modal").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Expected 'c' to close comments modal: %v", err)
+	}
+
+	// '?' opens and Escape closes keyboard shortcuts modal
+	if err := page.Keyboard().Press("?"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".shortcuts-modal").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected '?' to open shortcuts modal: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".shortcuts-modal").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Expected 'Escape' to close shortcuts modal: %v", err)
+	}
+
+	// 'j' and 'k' navigate files
+	initialFile, _ := page.Evaluate(`() => window.Alpine.$data(document.querySelector('[x-data]')).activeFile`)
+	if err := page.Keyboard().Press("j"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	nextFile, _ := page.Evaluate(`() => window.Alpine.$data(document.querySelector('[x-data]')).activeFile`)
+	if nextFile == initialFile || nextFile == "" {
+		t.Errorf("Expected 'j' to move to next file from %v, got %v", initialFile, nextFile)
+	}
+	if err := page.Keyboard().Press("k"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	prevFile, _ := page.Evaluate(`() => window.Alpine.$data(document.querySelector('[x-data]')).activeFile`)
+	if prevFile != initialFile {
+		t.Errorf("Expected 'k' to return to %v, got %v", initialFile, prevFile)
+	}
+
+	// Copy file path button copies path and shows toast
+	if err := page.Locator(".copy-path-btn").First().Click(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".toast:has-text('Copied path:')").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected copy path toast: %v", err)
+	}
+}
+
+func TestCodebasePrevNextAndScrollReset(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-codebase")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".codebase-next-btn").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	firstFile, _ := page.TextContent(".d2h-file-name")
+	if _, err := page.Evaluate(`() => window.scrollTo(0, 600)`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	if err := page.Locator(".codebase-next-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	secondFile, _ := page.TextContent(".d2h-file-name")
+	if secondFile == firstFile || strings.TrimSpace(secondFile) == "" {
+		t.Errorf("Expected Next button to load a different file from %q, got %q", firstFile, secondFile)
+	}
+	scrollY, err := page.Evaluate(`() => window.scrollY`)
+	if err != nil || toFloat64(scrollY) != 0 {
+		t.Errorf("Expected window.scrollY to reset to 0 after opening next file, got %v (err=%v)", scrollY, err)
+	}
+
+	if err := page.Locator(".codebase-prev-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	backFile, _ := page.TextContent(".d2h-file-name")
+	if backFile != firstFile {
+		t.Errorf("Expected Prev button to return to %q, got %q", firstFile, backFile)
+	}
+}

@@ -1762,3 +1762,95 @@ del, .d2h-del-token {
 .line-jump-highlight {
   animation: lineJumpFlash 1.8s ease-out;
 }
+
+.error-state {
+  text-align: center;
+  padding: 36px 24px;
+  background-color: var(--gh-surface);
+  border: 1px solid var(--gh-red-border);
+  border-radius: 6px;
+  margin-top: 16px;
+}
+
+.error-state h2 {
+  font-size: 1.15rem;
+  color: var(--gh-red-text);
+  margin-bottom: 12px;
+}
+
+.error-state-detail {
+  text-align: left;
+  background-color: var(--gh-bg);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  padding: 12px 14px;
+  color: var(--gh-text-muted);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 0 auto 16px auto;
+  max-width: 760px;
+}
+
+.error-state-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.copy-path-btn {
+  padding: 3px 5px;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.copy-path-btn:hover {
+  opacity: 1;
+}
+
+.file-nav-btn {
+  padding: 3px 9px;
+  font-size: 0.76rem;
+}
+
+.shortcuts-help-btn {
+  padding: 5px 9px;
+  font-weight: 700;
+}
+
+.shortcuts-modal {
+  width: min(460px, 100%);
+}
+
+.shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 10px;
+  background-color: var(--gh-surface);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  font-size: 0.84rem;
+  color: var(--gh-text);
+}
+
+.shortcut-row kbd {
+  background-color: var(--gh-surface-overlay);
+  border: 1px solid var(--gh-border);
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  color: var(--gh-link);
+  white-space: nowrap;
+}

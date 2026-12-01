@@ -8,11 +8,13 @@ function reviewApp() {
     contextLines: 3,
     wrapLines: true,
     diffText: '',
+    diffError: '',
     comments: [],
     loading: true,
     empty: false,
     toastMessage: '',
     toastVisible: false,
+    toastTimer: null,
     sidebarOpen: true,
     sidebarWidth: 290,
     isResizingSidebar: false,
@@ -29,6 +31,7 @@ function reviewApp() {
     generalComposerOpen: false,
     generalDraft: '',
     commentsModalOpen: false,
+    shortcutsModalOpen: false,
     commentsModalFilter: 'all',
     commentsPromptPreview: false,
     promptPreviewText: '',
@@ -43,6 +46,8 @@ function reviewApp() {
     userChangedContext: false,
     userChangedWrap: false,
     userChangedSidebar: false,
+    initialized: false,
+    _shortcutsBound: false,
     scrollObserver: null,
     diffResizeObserver: null,
     splitSyncRaf: null,
@@ -124,8 +129,11 @@ function reviewApp() {
     },
 
     async init() {
+      if (this.initialized) return;
+      this.initialized = true;
       this.setupHeaderObserver();
       this.setupDiffResizeObserver();
+      this.setupKeyboardShortcuts();
       this.$watch('fileFilter', () => this.updateFileFilter());
       await this.loadConfig();
       await this.loadStatus();
@@ -133,6 +141,87 @@ function reviewApp() {
       if (this.loadRequestId === 0) {
         await this.loadDiff();
       }
+    },
+
+    setupKeyboardShortcuts() {
+      if (this._shortcutsBound) return;
+      this._shortcutsBound = true;
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          if (this.shortcutsModalOpen) {
+            e.preventDefault();
+            this.shortcutsModalOpen = false;
+            return;
+          }
+          if (this.commentsModalOpen && !this.editingCommentId) {
+            e.preventDefault();
+            this.closeCommentsModal();
+            return;
+          }
+          if (document.activeElement && document.activeElement.classList.contains('sidebar-filter-input')) {
+            document.activeElement.blur();
+          }
+          return;
+        }
+
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const target = e.target;
+        const tag = target ? target.tagName : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) {
+          return;
+        }
+
+        switch (e.key) {
+          case 'j':
+            e.preventDefault();
+            this.navigateFile(1);
+            break;
+          case 'k':
+            e.preventDefault();
+            this.navigateFile(-1);
+            break;
+          case 'v': {
+            if (!this.activeFile) return;
+            e.preventDefault();
+            const wrapper = document.querySelector(`#diff-viewer [data-file-path="${CSS.escape(this.activeFile)}"]`) ||
+              document.querySelector('#diff-viewer .d2h-file-wrapper');
+            this.handleViewedToggle(this.activeFile, !this.isFileViewed(this.activeFile), wrapper);
+            break;
+          }
+          case '/': {
+            e.preventDefault();
+            const focusFilter = () => {
+              const inp = document.querySelector('.sidebar-filter-input');
+              if (inp) {
+                inp.focus();
+                inp.select();
+              }
+            };
+            if (!this.sidebarOpen) {
+              this.sidebarOpen = true;
+              this.userChangedSidebar = true;
+              this.saveConfig();
+              this.$nextTick(focusFilter);
+            } else {
+              focusFilter();
+            }
+            break;
+          }
+          case 'c':
+            e.preventDefault();
+            if (this.commentsModalOpen) this.closeCommentsModal();
+            else this.openCommentsModal();
+            break;
+          case 'w':
+            e.preventDefault();
+            this.toggleWrapLines();
+            break;
+          case '?':
+            e.preventDefault();
+            this.shortcutsModalOpen = !this.shortcutsModalOpen;
+            break;
+        }
+      });
     },
 
     setupDiffResizeObserver() {
@@ -162,10 +251,14 @@ function reviewApp() {
     },
 
     showToast(message) {
+      if (this.toastTimer) {
+        clearTimeout(this.toastTimer);
+      }
       this.toastMessage = message;
       this.toastVisible = true;
-      setTimeout(() => {
+      this.toastTimer = setTimeout(() => {
         this.toastVisible = false;
+        this.toastTimer = null;
       }, 3000);
     },
 
@@ -664,17 +757,28 @@ function reviewApp() {
 
     async loadDiff() {
       if (this.diffMode === 'codebase') {
+        this.diffError = '';
         return await this.loadCodebaseFiles();
       }
       const reqId = ++this.loadRequestId;
       this.codebaseFile = null;
       this.codebaseTotalLines = 0;
+      this.diffError = '';
       this.loading = true;
       try {
         const refParam = this.ref ? `&ref=${encodeURIComponent(this.ref.trim())}` : '&ref=';
         const res = await fetch(`/api/diff?mode=${this.diffMode}&context=${this.contextLines}${refParam}`);
         const data = await res.json();
         if (reqId !== this.loadRequestId) return;
+        if (!res.ok || data.error) {
+          this.diffError = data.error || `Failed to load git diff (HTTP ${res.status})`;
+          this.diffText = '';
+          this.filesList = [];
+          this.treeNodes = [];
+          this.empty = false;
+          this.renderDiffError();
+          return;
+        }
         this.diffText = data.diff || '';
         this.fileTotalLines = data.fileLines || {};
         this.empty = !this.diffText.trim();
@@ -682,12 +786,56 @@ function reviewApp() {
       } catch (err) {
         if (reqId !== this.loadRequestId) return;
         console.error('Error fetching diff:', err);
-        this.empty = true;
+        this.diffError = err?.message || 'Failed to load git diff';
+        this.diffText = '';
+        this.filesList = [];
+        this.treeNodes = [];
+        this.empty = false;
+        this.renderDiffError();
       } finally {
         if (reqId === this.loadRequestId) {
           this.loading = false;
         }
       }
+    },
+
+    renderDiffError() {
+      const container = document.getElementById('diff-viewer');
+      if (!container) return;
+      container.innerHTML = `
+        <div class="error-state">
+          <h2>Failed to load git diff</h2>
+          <pre class="error-state-detail">${escapeHtml(this.diffError)}</pre>
+          <div class="error-state-actions">
+            ${this.ref ? '<button type="button" class="btn btn-primary btn-sm clear-ref-error-btn">Clear ref</button>' : ''}
+            <button type="button" class="btn btn-secondary btn-sm retry-diff-btn">Retry</button>
+          </div>
+        </div>
+      `;
+      const clearBtn = container.querySelector('.clear-ref-error-btn');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          this.ref = '';
+          this.loadDiff();
+        });
+      }
+      const retryBtn = container.querySelector('.retry-diff-btn');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+          this.loadDiff();
+        });
+      }
+    },
+
+    async navigateFile(delta) {
+      const paths = this.visibleFilePaths;
+      if (!paths.length) return;
+      const idx = paths.indexOf(this.activeFile);
+      let nextIdx = idx < 0 ? 0 : idx + delta;
+      if (nextIdx < 0) nextIdx = 0;
+      if (nextIdx >= paths.length) nextIdx = paths.length - 1;
+      if (idx >= 0 && nextIdx === idx) return;
+      await this.scrollToFile(paths[nextIdx]);
     },
 
     ensureHljs() {
@@ -864,6 +1012,11 @@ function reviewApp() {
         `;
       }
 
+      const paths = this.visibleFilePaths;
+      const idx = paths.indexOf(filePath);
+      const hasPrev = idx > 0;
+      const hasNext = idx >= 0 && idx + 1 < paths.length;
+
       container.innerHTML = `
         <div class="d2h-wrapper">
           <div class="d2h-file-wrapper">
@@ -872,15 +1025,24 @@ function reviewApp() {
                 <span class="d2h-file-name">${escapeHtml(filePath)}</span>
                 <span class="d2h-tag">${escapeHtml(countLabel)}</span>
               </span>
-              <label class="d2h-file-collapse">
-                <input class="d2h-file-collapse-input" type="checkbox" name="viewed" value="viewed">
-                <span>Viewed</span>
-              </label>
+              <div class="file-header-actions">
+                <button type="button" class="btn btn-secondary file-nav-btn codebase-prev-btn" ${hasPrev ? '' : 'disabled'} title="Previous file (k)">Prev</button>
+                <button type="button" class="btn btn-secondary file-nav-btn codebase-next-btn" ${hasNext ? '' : 'disabled'} title="Next file (j)">Next</button>
+                <label class="d2h-file-collapse">
+                  <input class="d2h-file-collapse-input" type="checkbox" name="viewed" value="viewed">
+                  <span>Viewed</span>
+                </label>
+              </div>
             </div>
             ${bodyHtml}
           </div>
         </div>
       `;
+
+      const prevBtn = container.querySelector('.codebase-prev-btn');
+      const nextBtn = container.querySelector('.codebase-next-btn');
+      if (prevBtn) prevBtn.addEventListener('click', (e) => { e.stopPropagation(); this.navigateFile(-1); });
+      if (nextBtn) nextBtn.addEventListener('click', (e) => { e.stopPropagation(); this.navigateFile(1); });
 
       this.attachLineListeners();
       this.renderExistingComments();
@@ -1739,6 +1901,20 @@ function reviewApp() {
           container.className = 'file-level-comments-container';
           headerEl.insertAdjacentElement('afterend', container);
         }
+        const nameWrapper = headerEl ? headerEl.querySelector('.d2h-file-name-wrapper') : null;
+        if (nameWrapper && !nameWrapper.querySelector('.copy-path-btn')) {
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'icon-btn copy-path-btn';
+          copyBtn.title = 'Copy file path';
+          copyBtn.setAttribute('aria-label', 'Copy file path');
+          copyBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"/><path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/></svg>`;
+          copyBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.copyFilePath(filePath);
+          });
+          fileNameEl.insertAdjacentElement('afterend', copyBtn);
+        }
         if (headerEl) {
           let actions = headerEl.querySelector('.file-header-actions');
           if (!actions) {
@@ -2353,6 +2529,37 @@ function reviewApp() {
       }
     },
 
+    async copyTextToClipboard(text) {
+      let copied = false;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (_) {}
+      }
+      if (!copied) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try {
+          document.execCommand('copy');
+          copied = true;
+        } catch (_) {}
+        ta.remove();
+      }
+      return copied;
+    },
+
+    async copyFilePath(filePath) {
+      if (!filePath) return;
+      await this.copyTextToClipboard(filePath);
+      this.showToast(`Copied path: ${filePath}`);
+    },
+
     async copyPrompt() {
       try {
         const res = await fetch('/api/export', {
@@ -2362,30 +2569,7 @@ function reviewApp() {
         });
         const data = await res.json();
         const text = data.prompt || '';
-
-        let copied = false;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          try {
-            await navigator.clipboard.writeText(text);
-            copied = true;
-          } catch (_) {}
-        }
-
-        if (!copied) {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          try {
-            document.execCommand('copy');
-            copied = true;
-          } catch (_) {}
-          ta.remove();
-        }
-
+        await this.copyTextToClipboard(text);
         this.showToast('Copied formatted prompt to clipboard!');
       } catch (err) {
         console.error('Error copying prompt:', err);
