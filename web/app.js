@@ -25,6 +25,8 @@ function reviewApp() {
     codebaseFile: null,
     generalComposerOpen: false,
     generalDraft: '',
+    viewedFiles: {},
+    scrollSpyPausedUntil: 0,
     scrollObserver: null,
     diffResizeObserver: null,
     splitSyncRaf: null,
@@ -48,6 +50,24 @@ function reviewApp() {
 
     get totalUpdatedLines() {
       return this.totalAddedLines + this.totalDeletedLines;
+    },
+
+    isFileViewed(filePath) {
+      return Boolean(this.viewedFiles && this.viewedFiles[filePath]);
+    },
+
+    get viewedCount() {
+      if (!this.filesList || !this.filesList.length) return 0;
+      return this.filesList.filter(f => this.isFileViewed(f.path)).length;
+    },
+
+    get viewedPercent() {
+      if (!this.filesList || !this.filesList.length) return 0;
+      return Math.round((this.viewedCount / this.filesList.length) * 100);
+    },
+
+    get visibleFilePaths() {
+      return this.visibleTreeItems.filter(n => !n.isFolder).map(n => n.path);
     },
 
     async init() {
@@ -352,6 +372,78 @@ function reviewApp() {
       });
     },
 
+    scrollElementBelowHeader(el, behavior = 'instant') {
+      if (!el) return;
+      const header = document.querySelector('.top-header');
+      const headerH = header ? header.getBoundingClientRect().height : 57;
+      const targetTop = Math.max(0, Math.round(el.getBoundingClientRect().top + window.scrollY - headerH - 12));
+      window.scrollTo({ top: targetTop, behavior });
+    },
+
+    applyFileCollapsedState(fileEl, collapsed) {
+      if (!fileEl) return;
+      fileEl.classList.toggle('is-viewed', collapsed);
+      const label = fileEl.querySelector('.d2h-file-collapse');
+      const input = fileEl.querySelector('.d2h-file-collapse-input');
+      if (label) label.classList.toggle('d2h-selected', collapsed);
+      if (input) input.checked = collapsed;
+      const bodyTargets = fileEl.querySelectorAll('.d2h-file-diff, .d2h-files-diff, .file-level-comments-container');
+      bodyTargets.forEach(el => el.classList.toggle('d2h-d-none', collapsed));
+    },
+
+    async handleViewedToggle(filePath, isViewed, fileEl) {
+      this.viewedFiles = { ...this.viewedFiles, [filePath]: isViewed };
+
+      if (this.diffMode === 'codebase') {
+        if (fileEl) {
+          const label = fileEl.querySelector('.d2h-file-collapse');
+          const input = fileEl.querySelector('.d2h-file-collapse-input');
+          if (label) label.classList.toggle('d2h-selected', isViewed);
+          if (input) input.checked = isViewed;
+        }
+        if (isViewed) {
+          const paths = this.visibleFilePaths;
+          const idx = paths.indexOf(filePath);
+          if (idx >= 0 && idx + 1 < paths.length) {
+            await this.openCodebaseFile(paths[idx + 1]);
+          } else if (paths.length > 0 && paths.every(p => this.isFileViewed(p))) {
+            this.showToast('All files reviewed!');
+          }
+        }
+        return;
+      }
+
+      this.scrollSpyPausedUntil = Date.now() + 350;
+      this.applyFileCollapsedState(fileEl, isViewed);
+
+      if (isViewed) {
+        const visibleWrappers = Array.from(document.querySelectorAll('#diff-viewer .d2h-file-wrapper:not(.filter-hidden)'));
+        const idx = visibleWrappers.indexOf(fileEl);
+        const nextWrapper = (idx >= 0 && idx + 1 < visibleWrappers.length) ? visibleWrappers[idx + 1] : null;
+        if (nextWrapper) {
+          const nextPath = nextWrapper.getAttribute('data-file-path') || '';
+          if (nextWrapper.classList.contains('is-viewed') || nextWrapper.querySelector('.d2h-d-none')) {
+            this.applyFileCollapsedState(nextWrapper, false);
+            if (nextPath) {
+              this.viewedFiles = { ...this.viewedFiles, [nextPath]: false };
+            }
+          }
+          this.scheduleSplitRowSync(nextWrapper);
+          this.scrollElementBelowHeader(nextWrapper, 'instant');
+          if (nextPath) this.activeFile = nextPath;
+        } else {
+          this.scrollElementBelowHeader(fileEl, 'instant');
+          if (visibleWrappers.length > 0 && visibleWrappers.every(w => w.classList.contains('is-viewed'))) {
+            this.showToast('All files reviewed!');
+          }
+        }
+      } else {
+        this.scheduleSplitRowSync(fileEl);
+        this.scrollElementBelowHeader(fileEl, 'instant');
+        this.activeFile = filePath;
+      }
+    },
+
     async scrollToFile(filePath) {
       this.activeFile = filePath;
       if (this.diffMode === 'codebase') {
@@ -360,7 +452,13 @@ function reviewApp() {
       }
       const target = document.querySelector(`[data-file-path="${CSS.escape(filePath)}"]`);
       if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (target.classList.contains('is-viewed') || target.querySelector('.d2h-d-none')) {
+          this.applyFileCollapsedState(target, false);
+          this.viewedFiles = { ...this.viewedFiles, [filePath]: false };
+          this.scheduleSplitRowSync(target);
+        }
+        this.scrollSpyPausedUntil = Date.now() + 450;
+        this.scrollElementBelowHeader(target, 'smooth');
       }
     },
 
@@ -372,7 +470,9 @@ function reviewApp() {
       if (!wrappers.length || typeof IntersectionObserver === 'undefined') return;
 
       const callback = (entries) => {
+        if (Date.now() < this.scrollSpyPausedUntil) return;
         for (const entry of entries) {
+          if (entry.target.classList.contains('filter-hidden')) continue;
           if (entry.isIntersecting) {
             const filePath = entry.target.getAttribute('data-file-path');
             if (filePath) {
@@ -608,6 +708,10 @@ function reviewApp() {
                 <span class="d2h-file-name">${escapeHtml(filePath)}</span>
                 <span class="d2h-tag">${escapeHtml(countLabel)}</span>
               </span>
+              <label class="d2h-file-collapse">
+                <input class="d2h-file-collapse-input" type="checkbox" name="viewed" value="viewed">
+                <span>Viewed</span>
+              </label>
             </div>
             ${bodyHtml}
           </div>
@@ -639,6 +743,7 @@ function reviewApp() {
 
     applyRef() {
       this.ref = this.ref.trim();
+      this.viewedFiles = {};
       this.loadDiff();
     },
 
@@ -650,6 +755,7 @@ function reviewApp() {
 
     switchDiffMode(mode) {
       this.diffMode = mode;
+      this.viewedFiles = {};
       this.saveConfig();
       this.loadDiff();
     },
@@ -681,7 +787,8 @@ function reviewApp() {
           drawFileList: false,
           matching: 'none',
           outputFormat: this.viewMode,
-          highlight: true
+          highlight: true,
+          fileContentToggle: false
         });
         registerGenericCodeGrammar(diff2htmlUi.hljs);
         this.hljs = diff2htmlUi.hljs;
@@ -741,8 +848,8 @@ function reviewApp() {
       }
       this.buildTree();
       this.orderDiffWrappers();
-      if (!this.activeFile && this.filesList.length > 0) {
-        this.activeFile = this.filesList[0].path;
+      if (!this.filesList.some(f => f.path === this.activeFile)) {
+        this.activeFile = this.filesList[0]?.path || '';
       }
 
       this.attachLineListeners();
@@ -1464,22 +1571,50 @@ function reviewApp() {
           container.className = 'file-level-comments-container';
           headerEl.insertAdjacentElement('afterend', container);
         }
-        if (headerEl && !headerEl.querySelector('.file-comment-btn')) {
+        if (headerEl) {
           let actions = headerEl.querySelector('.file-header-actions');
           if (!actions) {
             actions = document.createElement('div');
             actions.className = 'file-header-actions';
             headerEl.appendChild(actions);
           }
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn btn-secondary file-comment-btn';
-          btn.textContent = 'Comment on file';
-          btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.showFileCommentInput(filePath, fileEl);
-          });
-          actions.appendChild(btn);
+
+          const collapseLabel = headerEl.querySelector('.d2h-file-collapse');
+          if (collapseLabel) {
+            collapseLabel.style.display = 'inline-flex';
+            if (collapseLabel.parentElement !== actions) {
+              actions.appendChild(collapseLabel);
+            }
+            const collapseInput = collapseLabel.querySelector('.d2h-file-collapse-input');
+            if (collapseInput && !collapseInput.dataset.bound) {
+              collapseInput.dataset.bound = '1';
+              collapseInput.addEventListener('change', (e) => {
+                e.stopPropagation();
+                this.handleViewedToggle(filePath, collapseInput.checked, fileEl);
+              });
+            }
+          }
+
+          if (!headerEl.querySelector('.file-comment-btn')) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-secondary file-comment-btn';
+            btn.textContent = 'Comment on file';
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this.showFileCommentInput(filePath, fileEl);
+            });
+            actions.appendChild(btn);
+          }
+
+          const isViewed = this.isFileViewed(filePath);
+          if (this.diffMode !== 'codebase') {
+            this.applyFileCollapsedState(fileEl, isViewed);
+          } else {
+            if (collapseLabel) collapseLabel.classList.toggle('d2h-selected', isViewed);
+            const collapseInput = headerEl.querySelector('.d2h-file-collapse-input');
+            if (collapseInput) collapseInput.checked = isViewed;
+          }
         }
 
         const lineNumbers = fileEl.querySelectorAll('.d2h-code-linenumber, .d2h-code-side-linenumber');

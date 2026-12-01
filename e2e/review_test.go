@@ -1535,3 +1535,141 @@ func TestLongLineWrapping(t *testing.T) {
 		t.Errorf("Expected codebase file diff to wrap without horizontal overflow, diff=%v err=%v", codebaseOverflow, err)
 	}
 }
+
+func TestViewedClosesCurrentAndOpensNext(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").Nth(1).WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected at least 2 diff files: %v", err)
+	}
+
+	// Scroll partway down into the first file before clicking Viewed
+	if _, err := page.Evaluate(`() => window.scrollTo(0, 500)`); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+
+	firstCollapse := page.Locator(".d2h-file-wrapper").First().Locator(".d2h-file-collapse")
+	if err := firstCollapse.Click(); err != nil {
+		t.Fatalf("Failed to click Viewed on first file: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	diffState, err := page.Evaluate(`() => {
+		const wrappers = Array.from(document.querySelectorAll('.d2h-file-wrapper'));
+		const first = wrappers[0];
+		const second = wrappers[1];
+		const topHeader = document.querySelector('.top-header');
+		const firstPath = first.getAttribute('data-file-path');
+		const secondPath = second.getAttribute('data-file-path');
+		const secondHeaderRect = second.querySelector('.d2h-file-header').getBoundingClientRect();
+		const topHeaderBottom = topHeader.getBoundingClientRect().bottom;
+		const app = window.Alpine && window.Alpine.$data ? window.Alpine.$data(document.querySelector('[x-data]')) : null;
+		const firstTreeRow = document.querySelector('.tree-row.is-file[title="' + firstPath + '"]');
+		return {
+			firstPath,
+			secondPath,
+			firstIsViewed: first.classList.contains('is-viewed'),
+			firstDiffHidden: first.querySelector('.d2h-file-diff')?.classList.contains('d2h-d-none') || false,
+			secondIsViewed: second.classList.contains('is-viewed'),
+			secondDiffHidden: second.querySelector('.d2h-file-diff')?.classList.contains('d2h-d-none') || false,
+			secondHeaderTop: secondHeaderRect.top,
+			topHeaderBottom: topHeaderBottom,
+			activeFile: app ? app.activeFile : '',
+			firstTreeViewed: firstTreeRow ? firstTreeRow.classList.contains('is-viewed') : false
+		};
+	}`)
+	if err != nil {
+		t.Fatalf("Failed to inspect state after Viewed click: %v", err)
+	}
+	d := diffState.(map[string]interface{})
+	if d["firstIsViewed"] != true || d["firstDiffHidden"] != true {
+		t.Errorf("Expected first file to be collapsed/viewed, got %+v", d)
+	}
+	if d["secondIsViewed"] != false || d["secondDiffHidden"] != false {
+		t.Errorf("Expected second file to be open, got %+v", d)
+	}
+	secondTop := toFloat64(d["secondHeaderTop"])
+	topBottom := toFloat64(d["topHeaderBottom"])
+	if secondTop < topBottom-2 || secondTop > topBottom+30 {
+		t.Errorf("Expected second file header top (%v) right below top-header bottom (%v)", secondTop, topBottom)
+	}
+	if d["activeFile"] != d["secondPath"] {
+		t.Errorf("Expected activeFile to be %v, got %v", d["secondPath"], d["activeFile"])
+	}
+	if d["firstTreeViewed"] != true {
+		t.Errorf("Expected first file sidebar row to have .is-viewed")
+	}
+
+	progressText, err := page.Locator(".viewed-progress-text").TextContent()
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(progressText), "1/") {
+		t.Errorf("Expected viewed progress text '1/...', got %q (err=%v)", progressText, err)
+	}
+
+	// Uncheck Viewed on first file -> opens first file again
+	if err := firstCollapse.Click(); err != nil {
+		t.Fatalf("Failed to uncheck Viewed on first file: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	reopened, err := page.Evaluate(`() => {
+		const first = document.querySelectorAll('.d2h-file-wrapper')[0];
+		return !first.classList.contains('is-viewed') && !first.querySelector('.d2h-file-diff')?.classList.contains('d2h-d-none');
+	}`)
+	if err != nil || reopened != true {
+		t.Errorf("Expected first file to reopen when unmarking Viewed, got %v (err=%v)", reopened, err)
+	}
+
+	// Codebase mode: clicking Viewed marks current viewed and directly opens next file
+	if _, err := page.Locator(".mode-select").SelectOption(playwright.SelectOptionValues{Values: playwright.StringSlice("codebase")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".codebase-linenumber").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+
+	codebaseBefore, err := page.Evaluate(`() => {
+		const app = window.Alpine.$data(document.querySelector('[x-data]'));
+		const paths = app.visibleFilePaths;
+		return { current: app.activeFile, next: paths[1] || '' };
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbMap := codebaseBefore.(map[string]interface{})
+	if cbMap["current"] == "" || cbMap["next"] == "" {
+		t.Fatalf("Expected at least 2 codebase files, got %+v", cbMap)
+	}
+
+	if err := page.Locator(".d2h-file-wrapper .d2h-file-collapse").Click(); err != nil {
+		t.Fatalf("Failed to click Viewed in codebase mode: %v", err)
+	}
+	if err := page.Locator(`.d2h-file-name`).WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	codebaseAfter, err := page.Evaluate(`() => {
+		const app = window.Alpine.$data(document.querySelector('[x-data]'));
+		return {
+			renderedFile: document.querySelector('.d2h-file-name')?.textContent?.trim() || '',
+			activeFile: app.activeFile,
+			firstViewed: app.isFileViewed(app.visibleFilePaths[0])
+		};
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbAfter := codebaseAfter.(map[string]interface{})
+	if cbAfter["renderedFile"] != cbMap["next"] || cbAfter["activeFile"] != cbMap["next"] {
+		t.Errorf("Expected codebase mode to advance to %v, got %+v", cbMap["next"], cbAfter)
+	}
+	if cbAfter["firstViewed"] != true {
+		t.Errorf("Expected first codebase file to be marked viewed, got %+v", cbAfter)
+	}
+}

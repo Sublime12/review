@@ -1202,6 +1202,56 @@ del, .d2h-del-token {
   accent-color: var(--gh-green-text);
 }
 
+.d2h-file-wrapper.is-viewed {
+  border-color: var(--gh-border) !important;
+  margin-bottom: 12px !important;
+}
+
+.d2h-file-wrapper.is-viewed .d2h-file-header {
+  border-bottom: none !important;
+  border-radius: 6px !important;
+  opacity: 0.86;
+}
+
+.tree-row.is-file.is-viewed .tree-name {
+  color: var(--gh-text-muted);
+}
+
+.viewed-check-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--gh-green-text);
+}
+
+.viewed-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.viewed-progress-text {
+  font-size: 0.72rem;
+  color: var(--gh-green-text);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  white-space: nowrap;
+}
+
+.viewed-progress-track {
+  flex: 1;
+  height: 4px;
+  background-color: var(--gh-surface-overlay);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.viewed-progress-fill {
+  height: 100%;
+  background-color: var(--gh-green-text);
+  transition: width 0.2s ease;
+}
+
 .general-notes-section {
   background-color: var(--gh-surface);
   border: 1px solid var(--gh-border);
