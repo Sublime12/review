@@ -13,7 +13,7 @@ Built specifically for AI coding agent workflows (Claude Code, Cursor, Codex, lo
 - **Viewed Progress & Auto-Advance:** Marking a file as **Viewed** collapses it cleanly and scrolls/opens directly to the next file, with sidebar progress tracking.
 - **Synchronized File Ordering:** 1:1 file order synchronization between the sidebar tree and the diff view.
 - **Sticky File Headers & Copy Path:** File headers stay pinned beneath the top navigation bar and include quick copy-path buttons.
-- **GitHub-Style Hunk Expansion:** Expand context lines upward (`▲`), downward (`▼`), between hunks, and at the bottom of the file in 5–7 line increments, or select default context sizes (3, 10, 25, 50 lines).
+- **GitHub-Style Hunk Expansion:** Vertically stacked expand-down and expand-up context controls between hunks, plus top and bottom file expansion in 5–7 line increments, or selectable default context sizes (3, 10, 25, 50 lines).
 - **Default Syntax Highlighting:** Universal syntax highlighter for languages not bundled in standard Highlight.js (Zig, Odin, V, Nim, Gleam, etc.), covering conditionals (`if`, `else`, `switch`), loops (`for`, `while`), function calls, types, constants, properties, and comments.
 - **Inline, File & General Commenting + All Comments Modal:** Click any line number to attach review comments (`Ctrl+Enter` to save), edit comments in place, or open the **Comments** popup to filter, jump to any line, preview the exported prompt, or clear all feedback.
 - **AI Agent Prompt Formatter:** Formats all comments with target line numbers and surrounding code context (e.g. 2 lines before and after).

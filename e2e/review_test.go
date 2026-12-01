@@ -2122,3 +2122,155 @@ func TestCodebasePrevNextAndScrollReset(t *testing.T) {
 		t.Errorf("Expected Prev button to return to %q, got %q", firstFile, backFile)
 	}
 }
+
+func TestStackedGitHubExpandButtons(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	stacked := page.Locator(".hunk-expand-actions.is-stacked").First()
+	if err := stacked.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected stacked hunk expand controls in unified view: %v", err)
+	}
+
+	assertStackedGeometry := func(viewLabel string) {
+		t.Helper()
+		res, err := page.Evaluate(`() => {
+			const group = document.querySelector('.hunk-expand-actions.is-stacked');
+			if (!group) return { error: 'no stacked group' };
+			const btns = Array.from(group.querySelectorAll('.hunk-expand-btn'));
+			if (btns.length !== 2) return { error: 'expected 2 buttons, got ' + btns.length };
+			const downBtn = group.querySelector('.expand-down');
+			const upBtn = group.querySelector('.expand-up');
+			if (!downBtn || !upBtn) return { error: 'missing expand-down or expand-up button' };
+			const dr = downBtn.getBoundingClientRect();
+			const ur = upBtn.getBoundingClientRect();
+			return {
+				firstIsDown: btns[0] === downBtn,
+				secondIsUp: btns[1] === upBtn,
+				downBottom: dr.bottom,
+				upTop: ur.top,
+				downLeft: dr.left,
+				upLeft: ur.left,
+				downWidth: dr.width,
+				upWidth: ur.width
+			};
+		}`)
+		if err != nil {
+			t.Fatalf("%s: evaluate stacked geometry failed: %v", viewLabel, err)
+		}
+		m := res.(map[string]interface{})
+		if errMsg, hasErr := m["error"]; hasErr {
+			t.Fatalf("%s: %v", viewLabel, errMsg)
+		}
+		if m["firstIsDown"] != true || m["secondIsUp"] != true {
+			t.Errorf("%s: expected expand-down stacked on top of expand-up: %+v", viewLabel, m)
+		}
+		if toFloat64(m["downBottom"]) > toFloat64(m["upTop"])+1 {
+			t.Errorf("%s: expected expand-down bottom (%v) <= expand-up top (%v)", viewLabel, m["downBottom"], m["upTop"])
+		}
+		if diff := toFloat64(m["downLeft"]) - toFloat64(m["upLeft"]); diff < -1 || diff > 1 {
+			t.Errorf("%s: expected aligned left edges (%v vs %v)", viewLabel, m["downLeft"], m["upLeft"])
+		}
+		if diff := toFloat64(m["downWidth"]) - toFloat64(m["upWidth"]); diff < -1 || diff > 1 {
+			t.Errorf("%s: expected equal button widths (%v vs %v)", viewLabel, m["downWidth"], m["upWidth"])
+		}
+	}
+
+	assertStackedGeometry("unified")
+
+	// Expand down then up in unified view
+	beforeCount, _ := page.Locator("tr.d2h-cntx-expanded").Count()
+	if err := stacked.Locator(".expand-down").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	afterDownCount, _ := page.Locator("tr.d2h-cntx-expanded").Count()
+	if afterDownCount <= beforeCount {
+		t.Errorf("Expected expand-down to insert context rows (before=%d, after=%d)", beforeCount, afterDownCount)
+	}
+	if err := stacked.Locator(".expand-up").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	afterUpCount, _ := page.Locator("tr.d2h-cntx-expanded").Count()
+	if afterUpCount <= afterDownCount {
+		t.Errorf("Expected expand-up to insert context rows (afterDown=%d, afterUp=%d)", afterDownCount, afterUpCount)
+	}
+
+	// Switch to Split view and verify stacked buttons + row alignment with wrap ON and wrap OFF
+	viewSelect := page.Locator("select").Nth(1)
+	if _, err := viewSelect.SelectOption(playwright.SelectOptionValues{Values: playwright.StringSlice("side-by-side")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stacked.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected stacked hunk expand controls in split view: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	assertStackedGeometry("split-wrapped")
+
+	checkSplitStackedAlignment := func(label string) {
+		t.Helper()
+		res, err := page.Evaluate(`() => {
+			for (const fileDiff of document.querySelectorAll('.d2h-files-diff')) {
+				const panes = fileDiff.querySelectorAll('.d2h-file-side-diff');
+				if (panes.length < 2) continue;
+				const lRows = panes[0].querySelectorAll('tbody > tr');
+				const rRows = panes[1].querySelectorAll('tbody > tr');
+				for (let i = 0; i < Math.min(lRows.length, rRows.length); i++) {
+					if (rRows[i].classList.contains('has-stacked-expanders')) {
+						return {
+							leftH: lRows[i].getBoundingClientRect().height,
+							rightH: rRows[i].getBoundingClientRect().height
+						};
+					}
+				}
+			}
+			return { error: 'no stacked row in split view' };
+		}`)
+		if err != nil {
+			t.Fatalf("%s: split alignment check failed: %v", label, err)
+		}
+		m := res.(map[string]interface{})
+		if errMsg, hasErr := m["error"]; hasErr {
+			t.Fatalf("%s: %v", label, errMsg)
+		}
+		diff := toFloat64(m["leftH"]) - toFloat64(m["rightH"])
+		if diff < -1.5 || diff > 1.5 {
+			t.Errorf("%s: expected left and right stacked hunk rows to match height, got left=%v right=%v", label, m["leftH"], m["rightH"])
+		}
+	}
+
+	checkSplitStackedAlignment("split-wrapped")
+
+	// Toggle wrap OFF and confirm stacked split row alignment still holds
+	if err := page.Locator(".wrap-toggle-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	checkSplitStackedAlignment("split-unwrapped")
+
+	// Click stacked expand-down and expand-up in split view
+	splitBefore, _ := page.Locator("tr.d2h-cntx-expanded").Count()
+	if err := stacked.Locator(".expand-down").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	splitAfterDown, _ := page.Locator("tr.d2h-cntx-expanded").Count()
+	if splitAfterDown <= splitBefore {
+		t.Errorf("Expected split expand-down to insert context rows (before=%d, after=%d)", splitBefore, splitAfterDown)
+	}
+	if err := stacked.Locator(".expand-up").Click(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	splitAfterUp, _ := page.Locator("tr.d2h-cntx-expanded").Count()
+	if splitAfterUp <= splitAfterDown {
+		t.Errorf("Expected split expand-up to insert context rows (afterDown=%d, afterUp=%d)", splitAfterDown, splitAfterUp)
+	}
+}

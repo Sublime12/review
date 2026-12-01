@@ -1,3 +1,6 @@
+const EXPAND_DOWN_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="m8.177 14.323 2.896-2.896a.25.25 0 0 0-.177-.427H8.75V7.764a.75.75 0 1 0-1.5 0V11H5.104a.25.25 0 0 0-.177.427l2.896 2.896a.25.25 0 0 0 .354 0ZM2.25 5a.75.75 0 0 0 0-1.5h-.5a.75.75 0 0 0 0 1.5h.5ZM6 4.25a.75.75 0 0 1-.75.75h-.5a.75.75 0 0 1 0-1.5h.5a.75.75 0 0 1 .75.75ZM8.25 5a.75.75 0 0 0 0-1.5h-.5a.75.75 0 0 0 0 1.5h.5ZM12 4.25a.75.75 0 0 1-.75.75h-.5a.75.75 0 0 1 0-1.5h.5a.75.75 0 0 1 .75.75Zm2.25.75a.75.75 0 0 0 0-1.5h-.5a.75.75 0 0 0 0 1.5h.5Z"/></svg>';
+const EXPAND_UP_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.823 1.677 4.927 4.573A.25.25 0 0 0 5.104 5H7.25v3.236a.75.75 0 1 0 1.5 0V5h2.146a.25.25 0 0 0 .177-.427L8.177 1.677a.25.25 0 0 0-.354 0ZM13.75 11a.75.75 0 0 0 0 1.5h.5a.75.75 0 0 0 0-1.5h-.5Zm-3.75.75a.75.75 0 0 1 .75-.75h.5a.75.75 0 0 1 0 1.5h-.5a.75.75 0 0 1-.75-.75ZM7.75 11a.75.75 0 0 0 0 1.5h.5a.75.75 0 0 0 0-1.5h-.5ZM4 11.75a.75.75 0 0 1 .75-.75h.5a.75.75 0 0 1 0 1.5h-.5a.75.75 0 0 1-.75-.75ZM1.75 11a.75.75 0 0 0 0 1.5h.5a.75.75 0 0 0 0-1.5h-.5Z"/></svg>';
+
 function reviewApp() {
   return {
     branch: 'HEAD',
@@ -357,14 +360,14 @@ function reviewApp() {
         leftRows.forEach(r => { if (!isCommentSpacer(r)) r.style.height = ''; });
         rightRows.forEach(r => { if (!isCommentSpacer(r)) r.style.height = ''; });
 
-        if (!this.wrapLines) return;
-
         const pairCount = Math.min(leftRows.length, rightRows.length);
         const updates = [];
         for (let i = 0; i < pairCount; i++) {
           const lr = leftRows[i];
           const rr = rightRows[i];
           if (hasSkipClass(lr) || hasSkipClass(rr)) continue;
+          const isStackedPair = lr.classList.contains('has-stacked-expanders') || rr.classList.contains('has-stacked-expanders');
+          if (!this.wrapLines && !isStackedPair) continue;
           const lh = lr.getBoundingClientRect().height;
           const rh = rr.getBoundingClientRect().height;
           const maxH = Math.ceil(Math.max(lh, rh));
@@ -1313,32 +1316,37 @@ function reviewApp() {
 
         gutterCell.innerHTML = '';
         const actionsContainer = document.createElement('div');
-        actionsContainer.className = 'hunk-expand-actions';
+        actionsContainer.className = hasAboveHunk ? 'hunk-expand-actions is-stacked' : 'hunk-expand-actions';
 
         let btnUp = null;
         let btnDown = null;
 
         if (hasAboveHunk) {
-          btnUp = document.createElement('button');
-          btnUp.type = 'button';
-          btnUp.className = 'hunk-expand-btn expand-up';
-          btnUp.title = 'Expand up (5-7 lines)';
-          btnUp.textContent = '▲';
+          infoRow.classList.add('has-stacked-expanders');
 
           btnDown = document.createElement('button');
           btnDown.type = 'button';
           btnDown.className = 'hunk-expand-btn expand-down';
           btnDown.title = 'Expand down (5-7 lines)';
-          btnDown.textContent = '▼';
+          btnDown.setAttribute('aria-label', 'Expand down');
+          btnDown.innerHTML = EXPAND_DOWN_ICON;
 
-          actionsContainer.appendChild(btnUp);
+          btnUp = document.createElement('button');
+          btnUp.type = 'button';
+          btnUp.className = 'hunk-expand-btn expand-up';
+          btnUp.title = 'Expand up (5-7 lines)';
+          btnUp.setAttribute('aria-label', 'Expand up');
+          btnUp.innerHTML = EXPAND_UP_ICON;
+
           actionsContainer.appendChild(btnDown);
+          actionsContainer.appendChild(btnUp);
         } else {
           btnUp = document.createElement('button');
           btnUp.type = 'button';
           btnUp.className = 'hunk-expand-btn expand-single expand-up';
           btnUp.title = 'Expand up (5-7 lines)';
-          btnUp.textContent = '▲';
+          btnUp.setAttribute('aria-label', 'Expand up');
+          btnUp.innerHTML = EXPAND_UP_ICON;
           actionsContainer.appendChild(btnUp);
         }
         gutterCell.appendChild(actionsContainer);
@@ -1465,7 +1473,7 @@ function reviewApp() {
           bottomRow.innerHTML = `
             <td class="d2h-code-linenumber d2h-info">
               <div class="hunk-expand-actions">
-                <button type="button" class="hunk-expand-btn expand-single expand-down" title="Expand down (5-7 lines)">▼</button>
+                <button type="button" class="hunk-expand-btn expand-single expand-down" title="Expand down (5-7 lines)" aria-label="Expand down">${EXPAND_DOWN_ICON}</button>
               </div>
             </td>
             <td class="d2h-info">
@@ -1575,32 +1583,38 @@ function reviewApp() {
 
         rightGutter.innerHTML = '';
         const actionsContainer = document.createElement('div');
-        actionsContainer.className = 'hunk-expand-actions';
+        actionsContainer.className = hasAboveHunk ? 'hunk-expand-actions is-stacked' : 'hunk-expand-actions';
 
         let btnUp = null;
         let btnDown = null;
 
         if (hasAboveHunk) {
-          btnUp = document.createElement('button');
-          btnUp.type = 'button';
-          btnUp.className = 'hunk-expand-btn expand-up';
-          btnUp.title = 'Expand up (5-7 lines)';
-          btnUp.textContent = '▲';
+          leftInfoRow.classList.add('has-stacked-expanders');
+          rightInfoRow.classList.add('has-stacked-expanders');
 
           btnDown = document.createElement('button');
           btnDown.type = 'button';
           btnDown.className = 'hunk-expand-btn expand-down';
           btnDown.title = 'Expand down (5-7 lines)';
-          btnDown.textContent = '▼';
+          btnDown.setAttribute('aria-label', 'Expand down');
+          btnDown.innerHTML = EXPAND_DOWN_ICON;
 
-          actionsContainer.appendChild(btnUp);
+          btnUp = document.createElement('button');
+          btnUp.type = 'button';
+          btnUp.className = 'hunk-expand-btn expand-up';
+          btnUp.title = 'Expand up (5-7 lines)';
+          btnUp.setAttribute('aria-label', 'Expand up');
+          btnUp.innerHTML = EXPAND_UP_ICON;
+
           actionsContainer.appendChild(btnDown);
+          actionsContainer.appendChild(btnUp);
         } else {
           btnUp = document.createElement('button');
           btnUp.type = 'button';
           btnUp.className = 'hunk-expand-btn expand-single expand-up';
           btnUp.title = 'Expand up (5-7 lines)';
-          btnUp.textContent = '▲';
+          btnUp.setAttribute('aria-label', 'Expand up');
+          btnUp.innerHTML = EXPAND_UP_ICON;
           actionsContainer.appendChild(btnUp);
         }
         rightGutter.appendChild(actionsContainer);
@@ -1748,7 +1762,7 @@ function reviewApp() {
           rightBottomRow.innerHTML = `
             <td class="d2h-code-side-linenumber d2h-info">
               <div class="hunk-expand-actions">
-                <button type="button" class="hunk-expand-btn expand-single expand-down" title="Expand down (5-7 lines)">▼</button>
+                <button type="button" class="hunk-expand-btn expand-single expand-down" title="Expand down (5-7 lines)" aria-label="Expand down">${EXPAND_DOWN_ICON}</button>
               </div>
             </td>
             <td class="d2h-info">
