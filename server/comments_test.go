@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sublime12/local_code_review/git"
 )
@@ -76,5 +77,40 @@ func TestCommentStoreGeneralAndFileComments(t *testing.T) {
 	}
 	if strings.Contains(prompt, ":0") {
 		t.Errorf("Prompt should not include :0 for general or file-level comments:\n%s", prompt)
+	}
+}
+
+func TestCommentStoreUpdatePreservesMetadata(t *testing.T) {
+	store := NewCommentStore()
+	origTime := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+
+	c := Comment{
+		ID:        "file.go:10:1",
+		FilePath:  "file.go",
+		Line:      10,
+		Text:      "Original note",
+		Snippet:   []git.CodeLine{{LineNumber: 10, Content: "return err", IsTarget: true}},
+		CreatedAt: origTime,
+	}
+	store.AddOrUpdate(&c)
+
+	edited := Comment{
+		ID:       "file.go:10:1",
+		FilePath: "file.go",
+		Line:     10,
+		Text:     "Edited note",
+	}
+	store.AddOrUpdate(&edited)
+
+	if !edited.CreatedAt.Equal(origTime) {
+		t.Errorf("Expected CreatedAt %v to be preserved, got %v", origTime, edited.CreatedAt)
+	}
+	if len(edited.Snippet) != 1 || edited.Snippet[0].Content != "return err" {
+		t.Errorf("Expected snippet to be preserved, got %+v", edited.Snippet)
+	}
+
+	prompt := store.GeneratePrompt()
+	if !strings.Contains(prompt, "review: Edited note") || strings.Contains(prompt, "Original note") {
+		t.Errorf("Expected prompt to reflect edited note:\n%s", prompt)
 	}
 }

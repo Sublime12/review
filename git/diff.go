@@ -108,18 +108,16 @@ func GetDiff(mode string, ref string, contextLines ...int) (string, error) {
 }
 
 func getUntrackedDiff() (string, error) {
-	cmd := exec.Command("git", "status", "--porcelain", "-uall")
+	cmd := exec.Command("git", "status", "--porcelain", "-z", "-uall")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
 
 	var sb strings.Builder
-	scanner := bufio.NewScanner(strings.NewReader(string(out)))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if strings.HasPrefix(line, "?? ") {
-			filePath := strings.TrimSpace(line[3:])
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) > 3 && string(entry[:3]) == "?? " {
+			filePath := string(entry[3:])
 			diffCmd := exec.Command("git", "diff", "--diff-algorithm=histogram", "--no-index", "--", "/dev/null", filePath)
 			diffOut, _ := diffCmd.CombinedOutput()
 			sb.Write(diffOut)

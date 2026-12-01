@@ -188,3 +188,40 @@ func TestCodebaseFileListingAndReading(t *testing.T) {
 		t.Errorf("Expected totalLines = 5, got %d", totalLines)
 	}
 }
+
+func TestUntrackedDiffWithSpaces(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "git-untracked-space-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	cmd := exec.Command("git", "-C", tempDir, "init")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init failed: %v\n%s", err, string(out))
+	}
+
+	fileWithSpaces := "file with spaces.txt"
+	if err := os.WriteFile(filepath.Join(tempDir, fileWithSpaces), []byte("hello spaces\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tempDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = os.Chdir(origWD)
+	}()
+
+	diff, err := getUntrackedDiff()
+	if err != nil {
+		t.Fatalf("getUntrackedDiff failed: %v", err)
+	}
+	if !strings.Contains(diff, fileWithSpaces) || !strings.Contains(diff, "+hello spaces") {
+		t.Errorf("Expected untracked diff for %q, got:\n%s", fileWithSpaces, diff)
+	}
+}

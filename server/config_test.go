@@ -18,8 +18,8 @@ func TestConfigLoadAndSave(t *testing.T) {
 	s := &Server{repoRoot: tempDir}
 
 	cfg := s.loadConfig()
-	if cfg.ViewMode != "line-by-line" || cfg.DiffMode != "all" || cfg.SidebarOpen == nil || !*cfg.SidebarOpen || cfg.SidebarWidth != 290 || cfg.ContextLines != 3 {
-		t.Fatalf("Expected default config line-by-line/all with sidebar open, width 290, context 3, got %+v", cfg)
+	if cfg.ViewMode != "line-by-line" || cfg.DiffMode != "all" || cfg.SidebarOpen == nil || !*cfg.SidebarOpen || cfg.SidebarWidth != 290 || cfg.ContextLines != 3 || cfg.WrapLines == nil || !*cfg.WrapLines {
+		t.Fatalf("Expected default config line-by-line/all with sidebar open, width 290, context 3, wrapLines true, got %+v", cfg)
 	}
 
 	falseVal := false
@@ -29,6 +29,7 @@ func TestConfigLoadAndSave(t *testing.T) {
 		SidebarOpen:  &falseVal,
 		SidebarWidth: 420,
 		ContextLines: 25,
+		WrapLines:    &falseVal,
 	}
 	if err := s.saveConfig(newCfg); err != nil {
 		t.Fatalf("Failed to save config: %v", err)
@@ -40,16 +41,17 @@ func TestConfigLoadAndSave(t *testing.T) {
 	}
 
 	loaded := s.loadConfig()
-	if loaded.ViewMode != "side-by-side" || loaded.DiffMode != "staged" || loaded.SidebarOpen == nil || *loaded.SidebarOpen != false || loaded.SidebarWidth != 420 || loaded.ContextLines != 25 {
+	if loaded.ViewMode != "side-by-side" || loaded.DiffMode != "staged" || loaded.SidebarOpen == nil || *loaded.SidebarOpen != false || loaded.SidebarWidth != 420 || loaded.ContextLines != 25 || loaded.WrapLines == nil || *loaded.WrapLines != false {
 		t.Fatalf("Expected loaded config to match, got %+v", loaded)
 	}
 
-	codebaseCfg := AppConfig{DiffMode: "codebase"}
+	trueVal := true
+	codebaseCfg := AppConfig{DiffMode: "codebase", WrapLines: &trueVal}
 	if err := s.saveConfig(codebaseCfg); err != nil {
 		t.Fatalf("Failed to save codebase config: %v", err)
 	}
 	loadedCodebase := s.loadConfig()
-	if loadedCodebase.DiffMode != "codebase" {
-		t.Fatalf("Expected DiffMode 'codebase', got %q", loadedCodebase.DiffMode)
+	if loadedCodebase.DiffMode != "codebase" || loadedCodebase.WrapLines == nil || !*loadedCodebase.WrapLines {
+		t.Fatalf("Expected DiffMode 'codebase' and WrapLines true, got %+v", loadedCodebase)
 	}
 }

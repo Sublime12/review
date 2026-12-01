@@ -41,6 +41,13 @@ func (s *CommentStore) AddOrUpdate(c *Comment) {
 	defer s.mu.Unlock()
 	if c.ID == "" {
 		c.ID = fmt.Sprintf("%s:%d:%d", c.FilePath, c.Line, time.Now().UnixNano())
+	} else if existing, ok := s.comments[c.ID]; ok {
+		if c.CreatedAt.IsZero() {
+			c.CreatedAt = existing.CreatedAt
+		}
+		if c.FilePath == existing.FilePath && c.Line == existing.Line && len(c.Snippet) == 0 {
+			c.Snippet = existing.Snippet
+		}
 	}
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = time.Now()

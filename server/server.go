@@ -107,8 +107,10 @@ func (s *Server) handleContext(w http.ResponseWriter, r *http.Request) {
 	filePath := r.URL.Query().Get("file")
 	startStr := r.URL.Query().Get("start")
 	endStr := r.URL.Query().Get("end")
+	lineStr := r.URL.Query().Get("line")
+	radiusStr := r.URL.Query().Get("radius")
 
-	if filePath != "" && (startStr == "" || endStr == "") {
+	if filePath != "" && startStr == "" && endStr == "" && lineStr == "" {
 		total, err := git.GetFileLineCount(s.repoRoot, filePath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -118,6 +120,11 @@ func (s *Server) handleContext(w http.ResponseWriter, r *http.Request) {
 			"file":       filePath,
 			"totalLines": total,
 		})
+		return
+	}
+
+	if (startStr != "") != (endStr != "") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "both start and end are required"})
 		return
 	}
 
@@ -142,9 +149,6 @@ func (s *Server) handleContext(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	lineStr := r.URL.Query().Get("line")
-	radiusStr := r.URL.Query().Get("radius")
 
 	if filePath == "" || lineStr == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "file and line are required"})

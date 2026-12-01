@@ -18,16 +18,19 @@ type AppConfig struct {
 	SidebarOpen  *bool  `json:"sidebarOpen,omitempty"`
 	SidebarWidth int    `json:"sidebarWidth,omitempty"`
 	ContextLines int    `json:"contextLines,omitempty"`
+	WrapLines    *bool  `json:"wrapLines,omitempty"`
 }
 
 func DefaultConfig() AppConfig {
 	defaultOpen := true
+	defaultWrap := true
 	return AppConfig{
 		ViewMode:     "line-by-line",
 		DiffMode:     "all",
 		SidebarOpen:  &defaultOpen,
 		SidebarWidth: 290,
 		ContextLines: 3,
+		WrapLines:    &defaultWrap,
 	}
 }
 
@@ -61,6 +64,10 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if cfg.ContextLines <= 0 {
 		cfg.ContextLines = 3
+	}
+	if cfg.WrapLines == nil {
+		defaultWrap := true
+		cfg.WrapLines = &defaultWrap
 	}
 }
 

@@ -162,4 +162,98 @@ func TestCodebaseAndCommentEndpoints(t *testing.T) {
 			t.Errorf("Prompt missing %q:\n%s", want, exportResp.Prompt)
 		}
 	}
+
+	// /api/context supports totalLines, line range, and target line context
+	req = httptest.NewRequest(http.MethodGet, "/api/context?file=main.go", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/context?file=main.go failed: %d", rec.Code)
+	}
+	var totalResp struct {
+		TotalLines int `json:"totalLines"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &totalResp); err != nil || totalResp.TotalLines != 3 {
+		t.Fatalf("Expected totalLines=3, got %+v err=%v", totalResp, err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/context?file=main.go&start=1&end=2", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/context range failed: %d", rec.Code)
+	}
+	var rangeResp struct {
+		Context []struct {
+			LineNumber int `json:"lineNumber"`
+		} `json:"context"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rangeResp); err != nil || len(rangeResp.Context) != 2 {
+		t.Fatalf("Expected 2 context lines for range, got %+v err=%v", rangeResp, err)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/context?file=main.go&line=2&radius=1", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/context line failed: %d: %s", rec.Code, rec.Body.String())
+	}
+	var lineResp struct {
+		Line    int `json:"line"`
+		Context []struct {
+			LineNumber int  `json:"lineNumber"`
+			IsTarget   bool `json:"isTarget"`
+		} `json:"context"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &lineResp); err != nil || lineResp.Line != 2 || len(lineResp.Context) != 3 {
+		t.Fatalf("Expected line=2 with 3 context lines, got %+v err=%v", lineResp, err)
+	}
+	if !lineResp.Context[1].IsTarget || lineResp.Context[1].LineNumber != 2 {
+		t.Errorf("Expected middle context line to be target line 2, got %+v", lineResp.Context)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/context?file=main.go&start=1", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 for partial range query, got %d", rec.Code)
+	}
+
+	// Updating an existing comment preserves createdAt and snippet
+	req = httptest.NewRequest(http.MethodGet, "/api/comments", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var comments []Comment
+	if err := json.Unmarshal(rec.Body.Bytes(), &comments); err != nil {
+		t.Fatal(err)
+	}
+	var inlineComment Comment
+	for _, c := range comments {
+		if c.Line == 3 && c.FilePath == "main.go" {
+			inlineComment = c
+			break
+		}
+	}
+	if inlineComment.ID == "" || len(inlineComment.Snippet) == 0 {
+		t.Fatalf("Expected inline comment with ID and snippet, got %+v", inlineComment)
+	}
+
+	updatePayload := `{"id":"` + inlineComment.ID + `","filePath":"main.go","line":3,"text":"Updated error check"}`
+	w := postComment(updatePayload)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Update comment failed: %d %s", w.Code, w.Body.String())
+	}
+	var updated Comment
+	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Text != "Updated error check" {
+		t.Errorf("Expected updated text, got %q", updated.Text)
+	}
+	if !updated.CreatedAt.Equal(inlineComment.CreatedAt) {
+		t.Errorf("Expected CreatedAt preserved (%v), got %v", inlineComment.CreatedAt, updated.CreatedAt)
+	}
+	if len(updated.Snippet) != len(inlineComment.Snippet) {
+		t.Errorf("Expected snippet length %d preserved, got %d", len(inlineComment.Snippet), len(updated.Snippet))
+	}
 }
