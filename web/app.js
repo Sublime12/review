@@ -6,6 +6,7 @@ function reviewApp() {
     diffMode: 'all',
     viewMode: 'line-by-line',
     contextLines: 3,
+    wrapLines: true,
     diffText: '',
     comments: [],
     loading: true,
@@ -25,6 +26,9 @@ function reviewApp() {
     generalComposerOpen: false,
     generalDraft: '',
     scrollObserver: null,
+    diffResizeObserver: null,
+    splitSyncRaf: null,
+    splitSyncScope: null,
     hljs: null,
 
     get generalComments() {
@@ -48,10 +52,22 @@ function reviewApp() {
 
     async init() {
       this.setupHeaderObserver();
+      this.setupDiffResizeObserver();
       await this.loadConfig();
       await this.loadStatus();
       await this.loadComments();
       await this.loadDiff();
+    },
+
+    setupDiffResizeObserver() {
+      const container = document.getElementById('diff-viewer');
+      if (!container || typeof ResizeObserver === 'undefined') return;
+      this.diffResizeObserver = new ResizeObserver(() => {
+        if (this.viewMode === 'side-by-side' && this.diffMode !== 'codebase') {
+          this.scheduleSplitRowSync();
+        }
+      });
+      this.diffResizeObserver.observe(container);
     },
 
     setupHeaderObserver() {
@@ -91,6 +107,9 @@ function reviewApp() {
           if (typeof cfg.contextLines === 'number' && cfg.contextLines > 0) {
             this.contextLines = cfg.contextLines;
           }
+          if (typeof cfg.wrapLines === 'boolean') {
+            this.wrapLines = cfg.wrapLines;
+          }
         }
       } catch (err) {
         console.error('Error loading config:', err);
@@ -107,12 +126,87 @@ function reviewApp() {
             diffMode: this.diffMode,
             sidebarOpen: this.sidebarOpen,
             sidebarWidth: this.sidebarWidth,
-            contextLines: Number(this.contextLines) || 3
+            contextLines: Number(this.contextLines) || 3,
+            wrapLines: this.wrapLines
           })
         });
       } catch (err) {
         console.error('Error saving config:', err);
       }
+    },
+
+    toggleWrapLines() {
+      this.wrapLines = !this.wrapLines;
+      this.saveConfig();
+      this.scheduleSplitRowSync();
+    },
+
+    scheduleSplitRowSync(scopeEl = null) {
+      if (this.splitSyncRaf !== null) {
+        cancelAnimationFrame(this.splitSyncRaf);
+        if (this.splitSyncScope !== scopeEl) {
+          scopeEl = null;
+        }
+      }
+      this.splitSyncScope = scopeEl;
+      this.splitSyncRaf = requestAnimationFrame(() => {
+        const target = this.splitSyncScope;
+        this.splitSyncRaf = null;
+        this.splitSyncScope = null;
+        this.syncSplitRowHeights(target);
+      });
+    },
+
+    syncSplitRowHeights(scopeEl = null) {
+      const root = scopeEl || document;
+      const containers = root.querySelectorAll('.d2h-files-diff');
+      if (!containers.length) return;
+
+      const skipClasses = [
+        'inline-comment-row',
+        'rendered-comment-row',
+        'inline-comment-spacer-row',
+        'composer-spacer-row',
+        'rendered-comment-spacer-row'
+      ];
+      const hasSkipClass = (row) => skipClasses.some(cls => row.classList.contains(cls));
+      const isCommentSpacer = (row) =>
+        row.classList.contains('composer-spacer-row') ||
+        row.classList.contains('rendered-comment-spacer-row') ||
+        row.classList.contains('inline-comment-spacer-row');
+
+      containers.forEach(container => {
+        if (container.classList.contains('d2h-d-none') || container.closest('.filter-hidden') || container.offsetParent === null) {
+          return;
+        }
+        const panes = container.querySelectorAll('.d2h-file-side-diff');
+        if (panes.length < 2) return;
+        const leftRows = Array.from(panes[0].querySelectorAll('tbody > tr'));
+        const rightRows = Array.from(panes[1].querySelectorAll('tbody > tr'));
+
+        leftRows.forEach(r => { if (!isCommentSpacer(r)) r.style.height = ''; });
+        rightRows.forEach(r => { if (!isCommentSpacer(r)) r.style.height = ''; });
+
+        if (!this.wrapLines) return;
+
+        const pairCount = Math.min(leftRows.length, rightRows.length);
+        const updates = [];
+        for (let i = 0; i < pairCount; i++) {
+          const lr = leftRows[i];
+          const rr = rightRows[i];
+          if (hasSkipClass(lr) || hasSkipClass(rr)) continue;
+          const lh = lr.getBoundingClientRect().height;
+          const rh = rr.getBoundingClientRect().height;
+          const maxH = Math.ceil(Math.max(lh, rh));
+          if (maxH > 0 && Math.abs(lh - rh) > 0.5) {
+            updates.push({ lr, rr, maxH });
+          }
+        }
+        for (const u of updates) {
+          u.lr.style.height = `${u.maxH}px`;
+          u.rr.style.height = `${u.maxH}px`;
+        }
+      });
     },
 
     toggleSidebar() {
@@ -655,6 +749,7 @@ function reviewApp() {
       this.attachHunkExpanders();
       this.renderExistingComments();
       this.setupScrollSpy();
+      this.scheduleSplitRowSync();
     },
 
     orderDiffWrappers() {
@@ -1115,6 +1210,7 @@ function reviewApp() {
               leftCodeLine.textContent = `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${suffix}`;
             }
             this.renderExistingComments();
+            this.scheduleSplitRowSync(fileEl);
           } catch (err) {
             console.error('Error expanding up in split view:', err);
           }
@@ -1158,6 +1254,7 @@ function reviewApp() {
               leftCodeLine.textContent = `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${suffix}`;
             }
             this.renderExistingComments();
+            this.scheduleSplitRowSync(fileEl);
           } catch (err) {
             console.error('Error expanding down in split view:', err);
           }
@@ -1260,6 +1357,7 @@ function reviewApp() {
                 rightBottomRow.remove();
               }
               this.renderExistingComments();
+              this.scheduleSplitRowSync(fileEl);
             } catch (err) {
               console.error('Error expanding bottom in split view:', err);
             }
@@ -1273,7 +1371,7 @@ function reviewApp() {
 
     highlightCode(filePath, content) {
       if (!content) return '';
-      if (!this.hljs) return escapeHtml(content);
+      if (!this.hljs || content.length > 5000) return escapeHtml(content);
       const ext = (filePath.split('.').pop() || '').toLowerCase();
       const lang = this.hljs.getLanguage(ext) ? ext : 'plaintext';
       try {
@@ -1497,7 +1595,7 @@ function reviewApp() {
             const otherRow = otherTbody.children[rowIndex];
             if (otherRow) {
               spacerRow = document.createElement('tr');
-              spacerRow.className = 'inline-comment-spacer-row';
+              spacerRow.className = 'inline-comment-spacer-row composer-spacer-row';
               spacerRow.innerHTML = `<td colspan="${otherRow.children.length || 2}" class="inline-comment-spacer"></td>`;
               otherRow.parentNode.insertBefore(spacerRow, otherRow.nextSibling);
             }
@@ -1594,7 +1692,7 @@ function reviewApp() {
     },
 
     renderExistingComments() {
-      document.querySelectorAll('.rendered-comment-row, .inline-comment-spacer-row, .rendered-file-comment-card').forEach(el => el.remove());
+      document.querySelectorAll('.rendered-comment-row, .rendered-comment-spacer-row, .rendered-file-comment-card').forEach(el => el.remove());
 
       const fileWrappers = document.querySelectorAll('.d2h-file-wrapper');
       fileWrappers.forEach(fileEl => {
@@ -1651,6 +1749,7 @@ function reviewApp() {
           }
         });
       });
+      this.scheduleSplitRowSync();
     },
 
     insertCommentCard(rowElement, comment) {
@@ -1669,7 +1768,7 @@ function reviewApp() {
             const otherRow = otherTbody.children[rowIndex];
             if (otherRow) {
               spacerRow = document.createElement('tr');
-              spacerRow.className = 'inline-comment-spacer-row';
+              spacerRow.className = 'inline-comment-spacer-row rendered-comment-spacer-row';
               spacerRow.innerHTML = `<td colspan="${otherRow.children.length || 2}" class="inline-comment-spacer"></td>`;
               otherRow.parentNode.insertBefore(spacerRow, otherRow.nextSibling);
             }

@@ -12,7 +12,7 @@
   <script src="/vendor/alpine.min.js" defer></script>
   <script src="/app.js"></script>
 </head>
-<body x-data="reviewApp()" x-init="init()">
+<body x-data="reviewApp()" x-init="init()" :class="{ 'wrap-lines': wrapLines }">
 
   <header class="top-header">
     <div class="brand">
@@ -80,6 +80,14 @@
           <option value="100000">Full file</option>
         </select>
       </div>
+
+      <button type="button"
+              class="btn btn-secondary wrap-toggle-btn"
+              :class="{ 'active': wrapLines }"
+              @click="toggleWrapLines()"
+              title="Toggle line wrapping (w)">
+        Wrap
+      </button>
 
       <div class="header-actions">
         <button class="btn btn-secondary" @click="loadDiff()" :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'">

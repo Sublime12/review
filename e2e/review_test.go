@@ -1410,3 +1410,128 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		}
 	}
 }
+
+func TestLongLineWrapping(t *testing.T) {
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Diff files did not load: %v", err)
+	}
+
+	// Default wrap-lines should be active on body and prevent horizontal overflow in unified view
+	unifiedStats, err := page.Evaluate(`() => {
+		const hasClass = document.body.classList.contains('wrap-lines');
+		const diffs = Array.from(document.querySelectorAll('.d2h-file-diff'));
+		const overflowing = diffs.filter(d => d.scrollWidth > d.clientWidth + 1).length;
+		const wrappedRows = Array.from(document.querySelectorAll('.d2h-diff-table tbody tr'))
+			.filter(tr => tr.getBoundingClientRect().height > 28).length;
+		return { hasClass, diffsCount: diffs.length, overflowing, wrappedRows };
+	}`)
+	if err != nil {
+		t.Fatalf("Failed to evaluate unified wrapping: %v", err)
+	}
+	uMap := unifiedStats.(map[string]interface{})
+	if uMap["hasClass"] != true {
+		t.Errorf("Expected body.wrap-lines to be enabled by default")
+	}
+	if toFloat64(uMap["overflowing"]) > 0 {
+		t.Errorf("Expected 0 horizontally overflowing unified file diffs when wrapped, got %v", uMap)
+	}
+	if toFloat64(uMap["wrappedRows"]) == 0 {
+		t.Errorf("Expected at least one long line to wrap (> 28px tall) in unified view, got %v", uMap)
+	}
+
+	// Switch to Split (Side-by-Side) view and check wrapping + paired row vertical alignment
+	viewSelect := page.Locator("select").Nth(1)
+	if _, err := viewSelect.SelectOption(playwright.SelectOptionValues{Values: playwright.StringSlice("side-by-side")}); err != nil {
+		t.Fatalf("Failed to switch to side-by-side: %v", err)
+	}
+	if err := page.Locator(".d2h-file-side-diff").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Split panes did not render: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	splitStats, err := page.Evaluate(`() => {
+		const sides = Array.from(document.querySelectorAll('.d2h-file-side-diff'));
+		const overflowing = sides.filter(s => s.scrollWidth > s.clientWidth + 1).length;
+		let maxMisalignment = 0;
+		for (const fileDiff of document.querySelectorAll('.d2h-files-diff')) {
+			const panes = fileDiff.querySelectorAll('.d2h-file-side-diff');
+			if (panes.length < 2) continue;
+			const lRows = panes[0].querySelectorAll('tbody > tr');
+			const rRows = panes[1].querySelectorAll('tbody > tr');
+			const n = Math.min(lRows.length, rRows.length);
+			for (let i = 0; i < n; i++) {
+				const diff = Math.abs(lRows[i].getBoundingClientRect().top - rRows[i].getBoundingClientRect().top);
+				if (diff > maxMisalignment) maxMisalignment = diff;
+			}
+		}
+		return { sidesCount: sides.length, overflowing, maxMisalignment };
+	}`)
+	if err != nil {
+		t.Fatalf("Failed to evaluate split wrapping: %v", err)
+	}
+	sMap := splitStats.(map[string]interface{})
+	if toFloat64(sMap["overflowing"]) > 0 {
+		t.Errorf("Expected 0 horizontally overflowing split panes when wrapped, got %v", sMap)
+	}
+	if toFloat64(sMap["maxMisalignment"]) > 1.5 {
+		t.Errorf("Expected split left/right rows to stay vertically aligned (<= 1.5px), got %v", sMap["maxMisalignment"])
+	}
+
+	// Toggle wrap OFF and verify horizontal scrolling returns and persists across reload
+	wrapBtn := page.Locator(".wrap-toggle-btn")
+	if err := wrapBtn.Click(); err != nil {
+		t.Fatalf("Failed to click wrap toggle: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	unwrappedStats, err := page.Evaluate(`() => {
+		const hasClass = document.body.classList.contains('wrap-lines');
+		const overflowing = Array.from(document.querySelectorAll('.d2h-file-side-diff')).filter(s => s.scrollWidth > s.clientWidth + 1).length;
+		return { hasClass, overflowing };
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uwMap := unwrappedStats.(map[string]interface{})
+	if uwMap["hasClass"] != false || toFloat64(uwMap["overflowing"]) == 0 {
+		t.Errorf("Expected horizontal overflow when wrapLines disabled, got %v", uwMap)
+	}
+
+	if _, err := page.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".d2h-file-side-diff").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+	persistedWrap, err := page.Evaluate(`() => document.body.classList.contains('wrap-lines')`)
+	if err != nil || persistedWrap != false {
+		t.Errorf("Expected wrapLines=false to persist across reload, got %v (err=%v)", persistedWrap, err)
+	}
+
+	// Toggle wrap back ON and verify Codebase view also wraps long lines
+	if err := page.Locator(".wrap-toggle-btn").Click(); err != nil {
+		t.Fatal(err)
+	}
+	modeSelect := page.Locator(".mode-select")
+	if _, err := modeSelect.SelectOption(playwright.SelectOptionValues{Values: playwright.StringSlice("codebase")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".codebase-linenumber").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatal(err)
+	}
+	codebaseOverflow, err := page.Evaluate(`() => {
+		const d = document.querySelector('.d2h-file-diff');
+		return d ? d.scrollWidth - d.clientWidth : -1;
+	}`)
+	if err != nil || toFloat64(codebaseOverflow) > 1 {
+		t.Errorf("Expected codebase file diff to wrap without horizontal overflow, diff=%v err=%v", codebaseOverflow, err)
+	}
+}
