@@ -14,6 +14,7 @@ import (
 )
 
 func TestCodebaseAndCommentEndpoints(t *testing.T) {
+	t.Setenv("REVIEW_CONFIG_DIR", t.TempDir())
 	tempDir, err := os.MkdirTemp("", "server-codebase-test-*")
 	if err != nil {
 		t.Fatal(err)

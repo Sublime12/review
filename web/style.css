@@ -2159,3 +2159,223 @@ tr.has-stacked-expanders > td.d2h-info,
     grid-template-columns: 1fr;
   }
 }
+
+/* Sessions Modal */
+.sessions-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sessions-modal {
+  width: min(760px, 100%);
+}
+
+.sessions-create-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-name-input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.sessions-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-y: auto;
+  overflow-x: clip;
+  padding: 16px;
+}
+
+.sessions-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sessions-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sessions-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--gh-text);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.sessions-repo-path {
+  font-size: 0.75rem;
+  color: var(--gh-text-muted);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.session-card {
+  background-color: var(--gh-bg);
+  border: 1px solid var(--gh-border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-card.is-active {
+  border-color: var(--gh-link);
+  box-shadow: inset 3px 0 0 var(--gh-link);
+}
+
+.session-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.session-card-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.session-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.session-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--gh-text);
+}
+
+.session-active-pill {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background-color: rgba(46, 160, 67, 0.2);
+  border: 1px solid var(--gh-green-border);
+  color: var(--gh-green-text);
+}
+
+.session-project-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background-color: var(--gh-surface-overlay);
+  border: 1px solid var(--gh-border);
+  color: var(--gh-link);
+}
+
+.session-repo-subpath {
+  font-size: 0.74rem;
+  color: var(--gh-text-muted);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.session-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--gh-text-muted);
+}
+
+.session-meta-time {
+  margin-left: auto;
+}
+
+.session-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.session-rename-input {
+  flex: 1;
+  padding: 3px 8px;
+  font-size: 0.84rem;
+}
+
+.sessions-empty {
+  font-size: 0.82rem;
+  color: var(--gh-text-muted);
+  padding: 10px 12px;
+  background-color: var(--gh-bg);
+  border: 1px dashed var(--gh-border);
+  border-radius: 6px;
+}
+
+.session-inspect-panel {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--gh-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.session-inspect-empty {
+  font-size: 0.78rem;
+  color: var(--gh-text-muted);
+}
+
+.session-inspect-comment {
+  background-color: var(--gh-surface);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.session-inspect-location {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--gh-link);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  margin-bottom: 3px;
+}
+
+.session-inspect-text {
+  font-size: 0.82rem;
+  color: var(--gh-text);
+  white-space: pre-wrap;
+}

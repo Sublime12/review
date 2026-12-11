@@ -141,6 +141,9 @@ func resetServerState(t *testing.T, baseURL string) {
 	if cfgPath, err := server.ConfigFilePath(); err == nil {
 		_ = os.Remove(cfgPath)
 	}
+	if sessPath, err := server.SessionsFilePath(); err == nil {
+		_ = os.Remove(sessPath)
+	}
 }
 
 func newTestPage(t *testing.T) playwright.Page {
@@ -2438,5 +2441,227 @@ func TestAgentHarnessChatE2E(t *testing.T) {
 	selectCount, err := page.Locator("select").Count()
 	if err != nil || selectCount != 3 {
 		t.Errorf("Expected 3 select elements when modal closed, got %d (err=%v)", selectCount, err)
+	}
+}
+
+func TestSessionsPersistenceAndManagement(t *testing.T) {
+	baseURL1, cleanup1 := startServer(t)
+	resetServerState(t, baseURL1)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL1); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(); err != nil {
+		t.Fatalf("Diff did not load: %v", err)
+	}
+
+	// Add an inline comment and mark the first file as Viewed
+	if err := getFirstClickableLine(page).Click(); err != nil {
+		t.Fatalf("Failed to click line number: %v", err)
+	}
+	if err := page.Locator("#diff-viewer textarea.comment-textarea").Fill("Session persistence comment"); err != nil {
+		t.Fatalf("Failed to fill comment: %v", err)
+	}
+	if err := page.Locator(".comment-actions button:has-text('Add Comment')").Click(); err != nil {
+		t.Fatalf("Failed to submit comment: %v", err)
+	}
+	if err := page.Locator(".existing-comment-card").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Comment card did not appear: %v", err)
+	}
+
+	firstCollapse := page.Locator(".d2h-file-wrapper").First().Locator(".d2h-file-collapse")
+	if err := firstCollapse.Click(); err != nil {
+		t.Fatalf("Failed to mark first file as viewed: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	// Simulate full server restart (stop server 1, start server 2 with same REVIEW_CONFIG_DIR)
+	cleanup1()
+	baseURL2, cleanup2 := startServer(t)
+	defer cleanup2()
+
+	if _, err := page.Goto(baseURL2); err != nil {
+		t.Fatalf("Failed to navigate to restarted server: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(); err != nil {
+		t.Fatalf("Diff did not load after restart: %v", err)
+	}
+
+	// Verify viewed state persisted across server restart (first file is collapsed)
+	firstWrapperClass, _ := page.Locator(".d2h-file-wrapper").First().GetAttribute("class")
+	if !strings.Contains(firstWrapperClass, "is-viewed") {
+		t.Errorf("Expected first file wrapper to remain viewed after restart, got class %q", firstWrapperClass)
+	}
+
+	// Verify comment persisted across server restart (badge shows 1 and comment card is attached in collapsed file)
+	if err := page.Locator(".badge").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Comment badge not visible after restart: %v", err)
+	}
+	badgeText, _ := page.Locator(".badge").TextContent()
+	if strings.TrimSpace(badgeText) != "1" {
+		t.Errorf("Expected persisted comment badge '1', got %q", badgeText)
+	}
+	cardText, _ := page.Locator(".existing-comment-card").TextContent()
+	if !strings.Contains(cardText, "Session persistence comment") {
+		t.Errorf("Expected persisted comment text, got %q", cardText)
+	}
+
+	// Open Sessions modal
+	if err := page.Locator(".sessions-btn").Click(); err != nil {
+		t.Fatalf("Failed to open Sessions modal: %v", err)
+	}
+	if err := page.Locator(".sessions-modal").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Sessions modal did not open: %v", err)
+	}
+
+	// Create a new named session
+	if err := page.Locator(".session-name-input").Fill("Refactor Pass"); err != nil {
+		t.Fatalf("Failed to fill new session name: %v", err)
+	}
+	if err := page.Locator(".create-session-btn").Click(); err != nil {
+		t.Fatalf("Failed to click New Session: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	// Verify 2 sessions listed under Current Project and new session is Active
+	currentCards := page.Locator(".current-project-sessions .session-card")
+	if count, err := currentCards.Count(); err != nil || count != 2 {
+		t.Fatalf("Expected 2 current project sessions, got %d (err=%v)", count, err)
+	}
+	activeText, _ := page.Locator(".current-project-sessions .session-card.is-active .session-name").TextContent()
+	if strings.TrimSpace(activeText) != "Refactor Pass" {
+		t.Errorf("Expected active session 'Refactor Pass', got %q", activeText)
+	}
+
+	// Close modal and verify comments & viewed state are fresh (0)
+	if err := page.Locator(".sessions-modal .modal-close-btn").Click(); err != nil {
+		t.Fatalf("Failed to close Sessions modal: %v", err)
+	}
+	if count, _ := page.Locator(".existing-comment-card").Count(); count != 0 {
+		t.Errorf("Expected 0 comments in new session, got %d", count)
+	}
+	firstWrapperClass, _ = page.Locator(".d2h-file-wrapper").First().GetAttribute("class")
+	if strings.Contains(firstWrapperClass, "is-viewed") {
+		t.Errorf("Expected first file to be unviewed in new session, got class %q", firstWrapperClass)
+	}
+
+	// Add a comment in "Refactor Pass"
+	if err := getFirstClickableLine(page).Click(); err != nil {
+		t.Fatalf("Failed to click line in new session: %v", err)
+	}
+	if err := page.Locator("#diff-viewer textarea.comment-textarea").Fill("Refactor pass note"); err != nil {
+		t.Fatalf("Failed to fill second session comment: %v", err)
+	}
+	if err := page.Locator(".comment-actions button:has-text('Add Comment')").Click(); err != nil {
+		t.Fatalf("Failed to submit second session comment: %v", err)
+	}
+	if err := page.Locator(".existing-comment-card").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Second session comment card did not appear: %v", err)
+	}
+
+	// Re-open Sessions modal and switch back to Default session
+	if err := page.Locator(".sessions-btn").Click(); err != nil {
+		t.Fatalf("Failed to re-open Sessions modal: %v", err)
+	}
+	defaultCard := page.Locator(".current-project-sessions .session-card", playwright.PageLocatorOptions{HasText: "Default"})
+	if err := defaultCard.Locator(".session-switch-btn").Click(); err != nil {
+		t.Fatalf("Failed to switch back to Default session: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	// Delete "Refactor Pass" session
+	refactorCard := page.Locator(".current-project-sessions .session-card", playwright.PageLocatorOptions{HasText: "Refactor Pass"})
+	if err := refactorCard.Locator(".session-delete-btn").Click(); err != nil {
+		t.Fatalf("Failed to delete Refactor Pass session: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+
+	if count, err := currentCards.Count(); err != nil || count != 1 {
+		t.Fatalf("Expected 1 session after deleting Refactor Pass, got %d (err=%v)", count, err)
+	}
+
+	// Close modal and confirm original comment & viewed state were restored
+	if err := page.Locator(".sessions-modal .modal-close-btn").Click(); err != nil {
+		t.Fatalf("Failed to close Sessions modal: %v", err)
+	}
+	cardText, _ = page.Locator(".existing-comment-card").TextContent()
+	if !strings.Contains(cardText, "Session persistence comment") {
+		t.Errorf("Expected original session comment restored, got %q", cardText)
+	}
+	firstWrapperClass, _ = page.Locator(".d2h-file-wrapper").First().GetAttribute("class")
+	if !strings.Contains(firstWrapperClass, "is-viewed") {
+		t.Errorf("Expected original viewed state restored, got class %q", firstWrapperClass)
+	}
+}
+
+func TestSessionsMultiProjectListing(t *testing.T) {
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	// Seed a session belonging to another project in the shared local DB
+	sessPath, err := server.SessionsFilePath()
+	if err != nil {
+		t.Fatalf("SessionsFilePath failed: %v", err)
+	}
+	otherRepo := filepath.Join(t.TempDir(), "other-awesome-app")
+	store := server.NewSessionStore(sessPath)
+	created, err := store.Create(otherRepo, "API Audit", "feature/audit", "", "all", true)
+	if err != nil {
+		t.Fatalf("Failed to seed other project session: %v", err)
+	}
+	if err := store.SyncCommentsForRepo(otherRepo, "feature/audit", "", "all", []server.Comment{
+		{
+			ID:       "other-c1",
+			FilePath: "handler.go",
+			Line:     42,
+			Text:     "Validate request payload before decoding",
+		},
+	}); err != nil {
+		t.Fatalf("Failed to seed other project comment: %v", err)
+	}
+	_ = created
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(); err != nil {
+		t.Fatalf("Diff did not load: %v", err)
+	}
+
+	if err := page.Locator(".sessions-btn").Click(); err != nil {
+		t.Fatalf("Failed to open Sessions modal: %v", err)
+	}
+	if err := page.Locator(".sessions-modal").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Sessions modal did not open: %v", err)
+	}
+
+	otherCard := page.Locator(".other-project-sessions .other-project-session-card")
+	if count, err := otherCard.Count(); err != nil || count != 1 {
+		t.Fatalf("Expected 1 other-project session card, got %d (err=%v)", count, err)
+	}
+	otherText, _ := otherCard.TextContent()
+	if !strings.Contains(otherText, "other-awesome-app") || !strings.Contains(otherText, "API Audit") {
+		t.Errorf("Expected other project name and session name, got %q", otherText)
+	}
+
+	// Click View to inspect read-only comments of the other project's session
+	if err := otherCard.Locator(".session-inspect-btn").Click(); err != nil {
+		t.Fatalf("Failed to click View on other project session: %v", err)
+	}
+	inspectText, _ := otherCard.Locator(".session-inspect-panel").TextContent()
+	if !strings.Contains(inspectText, "handler.go:42") || !strings.Contains(inspectText, "Validate request payload before decoding") {
+		t.Errorf("Expected read-only comment preview, got %q", inspectText)
+	}
+
+	// Delete the other project's session
+	if err := otherCard.Locator(".session-delete-btn").Click(); err != nil {
+		t.Fatalf("Failed to delete other project session: %v", err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if count, err := otherCard.Count(); err != nil || count != 0 {
+		t.Errorf("Expected 0 other-project sessions after delete, got %d (err=%v)", count, err)
 	}
 }

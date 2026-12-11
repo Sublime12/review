@@ -94,6 +94,13 @@
           Refresh
         </button>
 
+        <button type="button" class="btn btn-secondary sessions-btn" @click="openSessionsModal()" title="Manage saved review sessions">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M1 3.5C1 2.119 4.134 1 8 1s7 1.119 7 2.5v9c0 1.381-3.134 2.5-7 2.5s-7-1.119-7-2.5v-9ZM2.5 5.447V8c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V5.447C12.238 6.135 10.25 6.5 8 6.5s-4.238-.365-5.5-1.053Zm0 4.5V12.5c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V9.947C12.238 10.635 10.25 11 8 11s-4.238-.365-5.5-1.053ZM8 5c3.038 0 5.5-.948 5.5-1.5S11.038 2 8 2 2.5 2.948 2.5 3.5 4.962 5 8 5Z"/>
+          </svg>
+          <span>Sessions</span>
+        </button>
+
         <button type="button" class="btn btn-secondary all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
           <span>Comments</span>
           <span class="comments-count-pill" x-text="comments.length"></span>
@@ -688,6 +695,152 @@
                     @click="sendAgentMessage()">
               <span x-text="agentSending ? 'Sending...' : 'Send'"></span>
             </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <template x-if="sessionsModalOpen">
+    <div class="comments-modal-backdrop sessions-modal-backdrop" @click.self="closeSessionsModal()">
+      <div class="comments-modal sessions-modal" role="dialog" aria-modal="true" aria-label="Review Sessions">
+        <div class="comments-modal-header">
+          <div class="comments-modal-title">
+            <h2>Review Sessions</h2>
+            <span class="comments-count-pill" x-text="sessions.length"></span>
+          </div>
+          <button type="button" class="icon-btn modal-close-btn" @click="closeSessionsModal()" title="Close (Esc)">&times;</button>
+        </div>
+
+        <div class="comments-modal-toolbar sessions-create-bar">
+          <input type="text"
+                 class="select-input session-name-input"
+                 placeholder="New session name (e.g. Auth refactor)"
+                 x-model="newSessionName"
+                 @keydown.enter.prevent="createSession()">
+          <button type="button" class="btn btn-primary btn-sm create-session-btn" @click="createSession()">
+            New Session
+          </button>
+        </div>
+
+        <div class="comments-modal-body sessions-modal-body">
+          <div class="sessions-section current-project-sessions">
+            <div class="sessions-section-header">
+              <div class="sessions-section-title">
+                <span>Current Project</span>
+                <span class="comments-count-pill" x-text="currentRepoSessions.length"></span>
+              </div>
+              <span class="sessions-repo-path" x-text="repoRoot" :title="repoRoot"></span>
+            </div>
+
+            <div class="sessions-list">
+              <template x-for="session in currentRepoSessions" :key="session.id">
+                <div class="session-card" :class="{ 'is-active': session.id === activeSessionId }">
+                  <div class="session-card-top">
+                    <div class="session-card-title-group">
+                      <template x-if="renamingSessionId !== session.id">
+                        <div class="session-card-title-row">
+                          <span class="session-name" x-text="session.name"></span>
+                          <span class="session-active-pill" x-show="session.id === activeSessionId">Active</span>
+                        </div>
+                      </template>
+                      <template x-if="renamingSessionId === session.id">
+                        <div class="session-rename-row">
+                          <input type="text"
+                                 class="select-input session-rename-input"
+                                 x-model="renamingSessionDraft"
+                                 @keydown.enter.prevent="submitRenameSession(session.id)"
+                                 @keydown.escape.stop="cancelRenameSession()">
+                          <button type="button" class="btn btn-primary btn-xs" @click="submitRenameSession(session.id)">Save</button>
+                          <button type="button" class="btn btn-secondary btn-xs" @click="cancelRenameSession()">Cancel</button>
+                        </div>
+                      </template>
+                    </div>
+
+                    <div class="session-card-actions">
+                      <button type="button"
+                              class="btn btn-secondary btn-xs session-switch-btn"
+                              x-show="session.id !== activeSessionId"
+                              @click="activateSession(session.id)">Switch</button>
+                      <button type="button"
+                              class="btn btn-secondary btn-xs session-rename-btn"
+                              x-show="renamingSessionId !== session.id"
+                              @click="startRenameSession(session)">Rename</button>
+                      <button type="button"
+                              class="btn btn-danger btn-xs session-delete-btn"
+                              @click="deleteSession(session.id)">Delete</button>
+                    </div>
+                  </div>
+
+                  <div class="session-card-meta">
+                    <span class="session-meta-item" x-show="session.branch" x-text="session.branch"></span>
+                    <span class="session-meta-item" x-text="((session.comments || []).length) + ((session.comments || []).length === 1 ? ' comment' : ' comments')"></span>
+                    <span class="session-meta-item" x-text="((session.viewedFiles || []).length) + ' viewed'"></span>
+                    <span class="session-meta-item session-meta-time" x-text="formatSessionTime(session.updatedAt)"></span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <div class="sessions-section other-project-sessions">
+            <div class="sessions-section-header">
+              <div class="sessions-section-title">
+                <span>Other Projects</span>
+                <span class="comments-count-pill" x-text="otherRepoSessions.length"></span>
+              </div>
+            </div>
+
+            <div class="sessions-empty" x-show="otherRepoSessions.length === 0">
+              No saved sessions from other projects yet.
+            </div>
+
+            <div class="sessions-list" x-show="otherRepoSessions.length > 0">
+              <template x-for="session in otherRepoSessions" :key="session.id">
+                <div class="session-card other-project-session-card">
+                  <div class="session-card-top">
+                    <div class="session-card-title-group">
+                      <div class="session-card-title-row">
+                        <span class="session-project-pill" x-text="session.projectName"></span>
+                        <span class="session-name" x-text="session.name"></span>
+                      </div>
+                      <div class="session-repo-subpath" x-text="session.repoRoot" :title="session.repoRoot"></div>
+                    </div>
+
+                    <div class="session-card-actions">
+                      <button type="button"
+                              class="btn btn-secondary btn-xs session-inspect-btn"
+                              @click="toggleInspectSession(session.id)"
+                              x-text="inspectedSessionId === session.id ? 'Hide' : 'View'"></button>
+                      <button type="button"
+                              class="btn btn-danger btn-xs session-delete-btn"
+                              @click="deleteSession(session.id)">Delete</button>
+                    </div>
+                  </div>
+
+                  <div class="session-card-meta">
+                    <span class="session-meta-item" x-show="session.branch" x-text="session.branch"></span>
+                    <span class="session-meta-item" x-text="((session.comments || []).length) + ((session.comments || []).length === 1 ? ' comment' : ' comments')"></span>
+                    <span class="session-meta-item" x-text="((session.viewedFiles || []).length) + ' viewed'"></span>
+                    <span class="session-meta-item session-meta-time" x-text="formatSessionTime(session.updatedAt)"></span>
+                  </div>
+
+                  <template x-if="inspectedSessionId === session.id">
+                    <div class="session-inspect-panel">
+                      <div class="session-inspect-empty" x-show="!session.comments || session.comments.length === 0">
+                        No comments saved in this session.
+                      </div>
+                      <template x-for="c in (session.comments || [])" :key="c.id">
+                        <div class="session-inspect-comment">
+                          <div class="session-inspect-location" x-text="!c.filePath ? 'General / Architecture' : (c.line > 0 ? c.filePath + ':' + c.line : c.filePath + ' (file note)')"></div>
+                          <div class="session-inspect-text" x-text="c.text"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </template>
+            </div>
           </div>
         </div>
       </div>
