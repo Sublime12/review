@@ -17,6 +17,7 @@ type Server struct {
 	defaultRef  string
 	defaultMode string
 	store       *CommentStore
+	agent       *AgentManager
 	webFS       embed.FS
 }
 
@@ -29,6 +30,7 @@ func NewServer(repoRoot string, webFS embed.FS, defaultRef ...string) *Server {
 		repoRoot:   repoRoot,
 		defaultRef: ref,
 		store:      NewCommentStore(),
+		agent:      NewAgentManager(repoRoot),
 		webFS:      webFS,
 	}
 }
@@ -50,6 +52,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/export", s.handleExport)
 	mux.HandleFunc("/api/clear", s.handleClear)
 	mux.HandleFunc("/api/config", s.handleConfig)
+	mux.HandleFunc("/api/agent/config", s.handleAgentConfig)
+	mux.HandleFunc("/api/agent/messages", s.handleAgentMessages)
+	mux.HandleFunc("/api/agent/send", s.handleAgentSend)
 
 	subFS, err := fs.Sub(s.webFS, "web")
 	if err != nil {

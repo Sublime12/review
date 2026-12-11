@@ -35,6 +35,29 @@ function reviewApp() {
     generalDraft: '',
     commentsModalOpen: false,
     shortcutsModalOpen: false,
+    agentModalOpen: false,
+    agentSettingsOpen: false,
+    agentConfig: {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-20250514',
+      baseUrl: 'https://api.anthropic.com',
+      cliCommand: 'claude -p',
+      hasApiKey: false,
+      envKeySet: false
+    },
+    agentConfigForm: {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-20250514',
+      baseUrl: 'https://api.anthropic.com',
+      cliCommand: 'claude -p',
+      apiKey: ''
+    },
+    agentMessages: [],
+    agentDraft: '',
+    agentIncludeComments: true,
+    agentSending: false,
+    agentSavingConfig: false,
+    agentError: '',
     commentsModalFilter: 'all',
     commentsPromptPreview: false,
     promptPreviewText: '',
@@ -131,6 +154,17 @@ function reviewApp() {
       return this.visibleTreeItems.filter(n => !n.isFolder).map(n => n.path);
     },
 
+    get agentProviderSummary() {
+      const cfg = this.agentConfig || {};
+      if (cfg.provider === 'cli') {
+        return `CLI · ${cfg.cliCommand || 'claude -p'}`;
+      }
+      if (cfg.provider === 'openai') {
+        return `OpenAI · ${cfg.model || 'gpt-4o'}`;
+      }
+      return `Anthropic · ${cfg.model || 'claude-sonnet-4-20250514'}`;
+    },
+
     async init() {
       if (this.initialized) return;
       this.initialized = true;
@@ -154,6 +188,11 @@ function reviewApp() {
           if (this.shortcutsModalOpen) {
             e.preventDefault();
             this.shortcutsModalOpen = false;
+            return;
+          }
+          if (this.agentModalOpen) {
+            e.preventDefault();
+            this.closeAgentModal();
             return;
           }
           if (this.commentsModalOpen && !this.editingCommentId) {
@@ -2603,6 +2642,241 @@ function reviewApp() {
       } catch (err) {
         console.error('Error saving review file:', err);
       }
+    },
+
+    async openAgentModal() {
+      this.agentModalOpen = true;
+      this.agentError = '';
+      await Promise.all([this.loadAgentConfig(), this.loadAgentMessages()]);
+      this.scrollAgentMessagesToBottom();
+    },
+
+    closeAgentModal() {
+      this.agentModalOpen = false;
+    },
+
+    async loadAgentConfig() {
+      try {
+        const res = await fetch('/api/agent/config');
+        if (!res.ok) return;
+        const cfg = await res.json();
+        this.agentConfig = {
+          provider: cfg.provider || 'anthropic',
+          model: cfg.model || '',
+          baseUrl: cfg.baseUrl || '',
+          cliCommand: cfg.cliCommand || 'claude -p',
+          hasApiKey: Boolean(cfg.hasApiKey),
+          envKeySet: Boolean(cfg.envKeySet)
+        };
+        this.agentConfigForm = {
+          provider: this.agentConfig.provider,
+          model: this.agentConfig.model,
+          baseUrl: this.agentConfig.baseUrl,
+          cliCommand: this.agentConfig.cliCommand,
+          apiKey: ''
+        };
+      } catch (err) {
+        console.error('Error loading agent config:', err);
+      }
+    },
+
+    async loadAgentMessages() {
+      try {
+        const res = await fetch('/api/agent/messages');
+        if (!res.ok) return;
+        const data = await res.json();
+        this.agentMessages = Array.isArray(data.messages) ? data.messages : [];
+      } catch (err) {
+        console.error('Error loading agent messages:', err);
+      }
+    },
+
+    onAgentProviderChange() {
+      const p = this.agentConfigForm.provider;
+      if (p === 'anthropic') {
+        if (!this.agentConfigForm.model || this.agentConfigForm.model === 'gpt-4o') {
+          this.agentConfigForm.model = 'claude-sonnet-4-20250514';
+        }
+        if (!this.agentConfigForm.baseUrl || this.agentConfigForm.baseUrl === 'https://api.openai.com') {
+          this.agentConfigForm.baseUrl = 'https://api.anthropic.com';
+        }
+      } else if (p === 'openai') {
+        if (!this.agentConfigForm.model || this.agentConfigForm.model === 'claude-sonnet-4-20250514') {
+          this.agentConfigForm.model = 'gpt-4o';
+        }
+        if (!this.agentConfigForm.baseUrl || this.agentConfigForm.baseUrl === 'https://api.anthropic.com') {
+          this.agentConfigForm.baseUrl = 'https://api.openai.com';
+        }
+      } else if (p === 'cli') {
+        if (!this.agentConfigForm.cliCommand) {
+          this.agentConfigForm.cliCommand = 'claude -p';
+        }
+      }
+    },
+
+    async saveAgentConfig() {
+      this.agentSavingConfig = true;
+      this.agentError = '';
+      try {
+        const res = await fetch('/api/agent/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: this.agentConfigForm.provider,
+            model: this.agentConfigForm.model,
+            baseUrl: this.agentConfigForm.baseUrl,
+            cliCommand: this.agentConfigForm.cliCommand,
+            apiKey: this.agentConfigForm.apiKey
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          this.agentError = data.error || 'Failed to save agent settings';
+          return;
+        }
+        this.agentConfig = {
+          provider: data.provider || 'anthropic',
+          model: data.model || '',
+          baseUrl: data.baseUrl || '',
+          cliCommand: data.cliCommand || 'claude -p',
+          hasApiKey: Boolean(data.hasApiKey),
+          envKeySet: Boolean(data.envKeySet)
+        };
+        this.agentConfigForm = {
+          provider: this.agentConfig.provider,
+          model: this.agentConfig.model,
+          baseUrl: this.agentConfig.baseUrl,
+          cliCommand: this.agentConfig.cliCommand,
+          apiKey: ''
+        };
+        this.agentSettingsOpen = false;
+        this.showToast('Agent settings saved');
+      } catch (err) {
+        this.agentError = 'Failed to save agent settings';
+        console.error('Error saving agent config:', err);
+      } finally {
+        this.agentSavingConfig = false;
+      }
+    },
+
+    async clearAgentApiKey() {
+      this.agentSavingConfig = true;
+      this.agentError = '';
+      try {
+        const res = await fetch('/api/agent/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: this.agentConfigForm.provider,
+            model: this.agentConfigForm.model,
+            baseUrl: this.agentConfigForm.baseUrl,
+            cliCommand: this.agentConfigForm.cliCommand,
+            clearApiKey: true
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          this.agentConfig.hasApiKey = Boolean(data.hasApiKey);
+          this.agentConfig.envKeySet = Boolean(data.envKeySet);
+          this.agentConfigForm.apiKey = '';
+          this.showToast('Saved API key cleared');
+        }
+      } catch (err) {
+        this.agentError = 'Failed to clear API key';
+      } finally {
+        this.agentSavingConfig = false;
+      }
+    },
+
+    async sendAgentMessage(forceIncludeComments = null) {
+      if (this.agentSending) return;
+      const includeComments = forceIncludeComments !== null ? forceIncludeComments : this.agentIncludeComments;
+      const message = this.agentDraft.trim();
+      if (!message && !(includeComments && this.comments.length > 0)) {
+        return;
+      }
+
+      this.agentSending = true;
+      this.agentError = '';
+      this.scrollAgentMessagesToBottom();
+
+      try {
+        const res = await fetch('/api/agent/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            includeComments
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          this.agentError = data.error || 'Agent request failed';
+          return;
+        }
+        this.agentMessages = Array.isArray(data.messages) ? data.messages : this.agentMessages;
+        this.agentDraft = '';
+        this.scrollAgentMessagesToBottom();
+      } catch (err) {
+        this.agentError = 'Failed to communicate with agent';
+        console.error('Error sending agent message:', err);
+      } finally {
+        this.agentSending = false;
+      }
+    },
+
+    async sendReviewCommentsToAgent() {
+      await this.sendAgentMessage(true);
+    },
+
+    async clearAgentMessages() {
+      if (this.agentSending) return;
+      this.agentError = '';
+      try {
+        const res = await fetch('/api/agent/messages', { method: 'DELETE' });
+        if (res.ok) {
+          this.agentMessages = [];
+          this.showToast('Agent chat cleared');
+        }
+      } catch (err) {
+        this.agentError = 'Failed to clear agent chat';
+      }
+    },
+
+    scrollAgentMessagesToBottom() {
+      this.$nextTick(() => {
+        const el = document.getElementById('agent-messages-list');
+        if (el) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    },
+
+    formatAgentTimestamp(ts) {
+      if (!ts) return '';
+      try {
+        const d = new Date(ts);
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      } catch (_) {
+        return '';
+      }
+    },
+
+    formatAgentMessage(content) {
+      if (!content) return '';
+      const segments = String(content).split(/(```[\s\S]*?```)/g);
+      return segments.map(seg => {
+        if (seg.startsWith('```') && seg.endsWith('```') && seg.length >= 6) {
+          const inner = seg.slice(3, -3);
+          const firstNewline = inner.indexOf('\n');
+          const code = firstNewline >= 0 ? inner.slice(firstNewline + 1) : inner;
+          return `<pre class="agent-code-block"><code>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`;
+        }
+        let html = escapeHtml(seg);
+        html = html.replace(/`([^`\n]+)`/g, '<code class="agent-inline-code">$1</code>');
+        return `<span class="agent-text-segment">${html}</span>`;
+      }).join('');
     }
   };
 }
