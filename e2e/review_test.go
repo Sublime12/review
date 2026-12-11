@@ -3863,7 +3863,19 @@ func TestInlineAskAgentOnCodeLine(t *testing.T) {
 	capturedPromptFile := filepath.Join(binDir, "captured_prompts.log")
 	mockAgy := filepath.Join(binDir, "agy")
 	script := "#!/bin/sh\n" +
-		"prompt=$(cat)\n" +
+		"prompt=\"\"\n" +
+		"while [ $# -gt 0 ]; do\n" +
+		"  case \"$1\" in\n" +
+		"    -p|--print|--prompt)\n" +
+		"      if [ $# -lt 2 ]; then echo \"flag needs an argument: $1\" >&2; exit 2; fi\n" +
+		"      prompt=\"$2\"\n" +
+		"      shift 2\n" +
+		"      ;;\n" +
+		"    *)\n" +
+		"      shift\n" +
+		"      ;;\n" +
+		"  esac\n" +
+		"done\n" +
 		fmt.Sprintf("printf \"===PROMPT===\\n%%s\\n\" \"$prompt\" >> %q\n", capturedPromptFile) +
 		"cat <<'EOF'\n" +
 		"Here is a quick explanation with `inlineCode`:\n\n" +
