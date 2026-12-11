@@ -1211,7 +1211,7 @@ function reviewApp() {
           return;
         }
 
-        let target = this.activeFile && files.includes(this.activeFile) ? this.activeFile : '';
+        let target = this.activeFile && files.includes(this.activeFile) && !binaryFiles[this.activeFile] ? this.activeFile : '';
         if (!target) {
           const firstTreeFile = this.treeNodes.find(n => !n.isFolder && !n.isBinary) || this.treeNodes.find(n => !n.isFolder);
           target = firstTreeFile ? firstTreeFile.path : files[0];
@@ -4095,7 +4095,7 @@ function reviewApp() {
 
     reclampLspPopover() {
       if (!this.lspPopover.open) return;
-      this.$nextTick(() => {
+      const clampNow = () => {
         if (!this.lspPopover.open) return;
         const el = document.querySelector('.lsp-popover');
         if (!el) return;
@@ -4109,6 +4109,12 @@ function reviewApp() {
         const nextY = Math.round(Math.max(margin, Math.min(this.lspPopover.y, maxY)));
         if (nextX !== this.lspPopover.x) this.lspPopover.x = nextX;
         if (nextY !== this.lspPopover.y) this.lspPopover.y = nextY;
+      };
+      this.$nextTick(() => {
+        clampNow();
+        if (typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(clampNow);
+        }
       });
     },
 

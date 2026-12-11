@@ -1799,7 +1799,8 @@ func TestViewedClosesCurrentAndOpensNext(t *testing.T) {
 	codebaseBefore, err := page.Evaluate(`() => {
 		const app = window.Alpine.$data(document.querySelector('[x-data]'));
 		const paths = app.visibleFilePaths;
-		return { current: app.activeFile, next: paths[1] || '' };
+		const idx = paths.indexOf(app.activeFile);
+		return { current: app.activeFile, next: idx >= 0 ? (paths[idx + 1] || '') : '' };
 	}`)
 	if err != nil {
 		t.Fatal(err)
@@ -1817,14 +1818,14 @@ func TestViewedClosesCurrentAndOpensNext(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 
-	codebaseAfter, err := page.Evaluate(`() => {
+	codebaseAfter, err := page.Evaluate(`(prevFile) => {
 		const app = window.Alpine.$data(document.querySelector('[x-data]'));
 		return {
 			renderedFile: document.querySelector('.d2h-file-name')?.textContent?.trim() || '',
 			activeFile: app.activeFile,
-			firstViewed: app.isFileViewed(app.visibleFilePaths[0])
+			firstViewed: app.isFileViewed(prevFile)
 		};
-	}`)
+	}`, cbMap["current"])
 	if err != nil {
 		t.Fatal(err)
 	}

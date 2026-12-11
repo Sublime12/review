@@ -2,28 +2,69 @@
 
 A local, GitHub PR-style code review tool that runs completely offline as a **single Go binary**.
 
-Built specifically for AI coding agent workflows (Claude Code, Cursor, Codex, local agents, etc.). Review code modifications locally, click on any line to add inline review comments, and copy/export all feedback cleanly formatted with file paths, line numbers, and code context.
+Built specifically for AI coding agent workflows (Antigravity, Claude Code, Cursor, Codex, local CLI agents, and API providers). Review code modifications locally with IDE-grade LSP symbol inspection, ask a connected coding agent inline questions on any line, attach structured review comments, and forward or export feedback cleanly with file paths, line numbers, and code context.
+
+![Main review interface showing dynamic project title, file explorer tree, Neovim-style block cursor, and LSP Symbol Inspector popover](docs/images/review-main-lsp-cursor.png)
 
 ---
 
 ## Features
 
-- **GitHub PR-Style Interface:** Side-by-side (split) and line-by-line (unified) views powered by `diff2html` and `Alpine.js`, with responsive wrapping header controls and toggleable long-line wrapping across Unified, Split, and Codebase views.
-- **Changed Files Tree Explorer:** Collapsible sidebar with directory tree hierarchy, file status badges (`A`, `M`, `D`, `R`), additions/deletions stats (`+N / -N`), real-time substring or regex file filtering with **Select** / **Hide** modes, and draggable width resizer.
-- **Viewed Progress & Auto-Advance:** Marking a file as **Viewed** collapses it cleanly and scrolls/opens directly to the next file, with sidebar progress tracking.
-- **Synchronized File Ordering:** 1:1 file order synchronization between the sidebar tree and the diff view.
-- **Sticky File Headers & Copy Path:** File headers stay pinned beneath the top navigation bar and include quick copy-path buttons.
-- **GitHub-Style Hunk Expansion:** Vertically stacked expand-down and expand-up context controls between hunks, plus top and bottom file expansion in 5–7 line increments, or selectable default context sizes (3, 10, 25, 50 lines).
-- **Default Syntax Highlighting:** Universal syntax highlighter for languages not bundled in standard Highlight.js (Zig, Odin, V, Nim, Gleam, etc.), covering conditionals (`if`, `else`, `switch`), loops (`for`, `while`), function calls, types, constants, properties, and comments.
-- **Inline, File & General Commenting + All Comments Modal:** Click any line number to attach review comments (`Ctrl+Enter` to save), edit comments in place, or open the **Comments** popup to filter, jump to any line, preview the exported prompt, or clear all feedback.
-- **AI Agent Prompt Formatter:** Formats all comments with target line numbers and surrounding code context (e.g. 2 lines before and after).
-- **Single-Click Copy & Save:** Copy formatted agent prompts directly to clipboard or export to `.review.md`.
-- **Git Ref & Branch Comparison:** Compare working directory changes against any branch or commit using the `-ref` CLI flag or the live top-bar input (with clear git error reporting).
-- **Full Codebase Review (No Diff):** Browse the entire repository source tree without needing uncommitted changes (`review -codebase` or `Full Codebase` in the mode selector) with Prev/Next file navigation to review existing code line-by-line.
-- **Keyboard Shortcuts:** Navigate files (`j`/`k`), toggle Viewed (`v`), focus file filter (`/`), toggle line wrap (`w`), open All Comments (`c`), and view shortcuts help (`?`).
-- **Architecture & File-Level Suggestions:** Record project-wide architectural notes and file-level suggestions alongside inline line comments, exported cleanly for AI coding agents.
-- **Clean OS User Config Storage:** Preferences (view mode, diff mode, sidebar width, context lines, line wrapping) are stored in standard OS user config directories (`~/.config/review/config.json` on Linux, `~/Library/Application Support/review/` on macOS, `%AppData%\review\` on Windows) without polluting your repository.
-- **100% Offline & Zero Runtime Dependencies:** All web assets (`Alpine.js`, `diff2html`, dark themes) are embedded inside the Go executable using `//go:embed`.
+### Direct Agent Harness & Connected Sessions (`agy` / `claude`)
+- **Connected Local Sessions:** Automatically discovers active local Antigravity (`agy`) and Claude Code (`claude`) sessions and forwards prompts directly via `agy --resume <id> -p <prompt>` or `claude --resume <id> -p`.
+- **Flexible Agent Backends:** Switch between **Connected Session (`agy` / `claude`)**, **Anthropic API**, **OpenAI-compatible API**, or any **Local CLI Command** (with optional `{{prompt}}` placeholder) from the in-app **Settings** panel.
+- **Review-Aware Agent Chat:** Open the resizable **Agent Chat** modal to discuss the current diff, include your saved review comments with one click, and manage discovered sessions in a resizable Connected Sessions bar.
+
+![Agent Chat modal with discovered agy and claude Connected Sessions and formatted conversation](docs/images/agent-chat-sessions.png)
+
+### Inline Ask Agent Q&A
+- **Ask Directly on Any Code Line:** Click any line number in Unified, Split, or Full Codebase view, type a question, and click **Ask Agent** (or press `Shift+Enter`).
+- **Automatic Code Context:** Sends the file path, line number, and surrounding code lines to your connected agent and renders a formatted inline Q&A thread (including inline code and fenced code blocks) directly below the line.
+- **Keeps Review Feedback Clean:** Inline Q&A threads support **Follow up**, **Copy**, and **Dismiss** without polluting your review comments or `.review.md` export.
+
+![Inline Ask Agent Q&A card rendered below a diff line with formatted code block reply](docs/images/inline-agent-qa.png)
+
+### Multi-Language LSP Client & Neovim Shortcuts
+- **Pure-Go LSP Integration:** Connects to installed language servers discovered on `$PATH`, Neovim's Mason `bin` directory, or custom definitions in `REVIEW_LSP_CONFIG`.
+- **Automatic Background Warmup:** Detects languages present in the repository and warms up available language servers automatically in the background, with live status inspection via the top-bar **LSP** indicator.
+- **Neovim-Style Code Cursor & Navigation:** Click any code line to place a high-contrast block cursor and move it with the `Arrow` keys. Press `K` for hover/type info in a wide auto-sized Symbol Inspector popover, `gd` to jump to definition with automatic cursor placement, `gP` to peek definitions inline, `gy` (or `gD`) for type definitions, and `Esc` to dismiss.
+
+### Local Multi-Project Session Database
+- **Zero-CGO Persistent Store:** Automatically saves review sessions, comments, and viewed-file progress across restarts in `~/.config/review/sessions.json` (or `$REVIEW_CONFIG_DIR/review/sessions.json`).
+- **Multi-Project Sessions Modal:** Create, switch, rename, and delete sessions for the current repository, and inspect read-only comment summaries from other repositories in a vertically resizable **Review Sessions** modal.
+
+![Review Sessions modal displaying Current Project and Other Projects saved sessions](docs/images/review-sessions-modal.png)
+
+### Responsive Decluttered UI & Diff Workflows
+- **Adaptive Single-Row Top Bar:** Dynamic project title (`<repo-name>`), current git branch badge, and a clean single-row control bar that adapts cleanly across wide desktop, laptop, half-screen, and narrow viewports.
+- **Changed Files Tree Explorer:** Collapsible, draggable-width sidebar with directory hierarchy, file status badges (`A`, `M`, `D`, `R`), additions/deletions stats (`+N / -N`), viewed progress bar, and real-time substring or regex file filtering with **Select** / **Hide** modes.
+- **GitHub-Style Hunk Expansion & Long-Line Wrapping:** Vertically stacked expand-down and expand-up context controls between hunks, top/bottom file expansion, selectable default context sizes (3, 10, 25, 50 lines), dark-theme scrollbars, and toggleable long-line wrapping across Unified, Split, and Codebase views.
+- **Viewed Progress & Auto-Advance:** Marking a file as **Viewed** collapses it cleanly and advances to the next file, with 1:1 file order synchronization between the sidebar tree and diff view.
+- **Inline, File & Project-Wide Commenting:** Click any line number to attach review comments (`Ctrl+Enter` to save), edit comments in place, add file-level or project/architecture notes, or open the **Comments** modal to filter, jump to any line, preview the exported prompt, or clear feedback.
+- **Git Ref Comparison & Full Codebase Review:** Compare working tree changes against any branch or commit (`-ref` flag or live top-bar input with clear git error reporting), or browse the entire repository source tree without a diff (`review -codebase` or `Full Codebase` mode).
+- **Universal Syntax Highlighting & Zero Runtime Dependencies:** Includes fallback syntax highlighting for languages outside standard Highlight.js (Zig, Odin, V, Nim, Gleam, etc.). All web assets (`Alpine.js`, `diff2html`, dark themes) are embedded in the single Go binary via `//go:embed`.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `j` / `k` | Next / previous file |
+| `v` | Toggle current file Viewed (and open next) |
+| `/` | Focus file filter |
+| `c` | Open / close All Comments modal |
+| `w` | Toggle long-line wrapping |
+| `Click` / `Arrow` keys | Place and move visible code cursor |
+| `K` | LSP hover / type info at cursor or hovered symbol |
+| `gd` | LSP go to definition (with cursor placement) |
+| `gP` | LSP peek definition in popover |
+| `gy` / `gD` | LSP go to type definition |
+| `Alt+Click` / `Ctrl+Click` | Inspect symbol with LSP |
+| `Ctrl+Enter` | Save active review comment or send Agent Chat message |
+| `Shift+Enter` | Ask connected agent from inline line composer |
+| `?` | Show / hide keyboard shortcuts modal |
+| `Esc` | Close active dialog, LSP popover, code cursor, or editor |
 
 ---
 
@@ -53,7 +94,7 @@ Run inside any git repository:
 review
 ```
 
-The review server will start on a free local port and display the access URL.
+The review server starts on a free local port and prints the access URL.
 
 #### CLI Flags
 
@@ -72,6 +113,13 @@ review -ref HEAD~1
 review -codebase
 ```
 
+#### Configuration & Environment Variables
+
+Preferences (`config.json`) and persistent review sessions (`sessions.json`) are stored in your OS user config directory (`~/.config/review/` on Linux, `~/Library/Application Support/review/` on macOS, `%AppData%\review\` on Windows) without polluting your repository.
+
+- `REVIEW_CONFIG_DIR`: Override the base directory used for `config.json` and `sessions.json`.
+- `REVIEW_LSP_CONFIG`: Provide custom LSP server mappings as JSON or a path to a JSON config file.
+
 ---
 
 ## The AI Agent Review Loop
@@ -81,12 +129,12 @@ review -codebase
    ```bash
    review
    ```
-3. **Review & Comment:**
-   - Click the line number on any change or expanded context line.
-   - Type your feedback (e.g., *"Handle the nil pointer case here before dereferencing"*).
-   - Press `Ctrl+Enter` or click **Add Comment**.
-4. **Export:** Click **"Copy for Agent"**.
-5. **Paste back to agent:** The generated prompt format looks like:
+3. **Inspect, Ask & Comment:**
+   - Click any symbol and press `K` / `gd` / `gP` / `gy` to inspect types and definitions via LSP.
+   - Click any line number and press `Shift+Enter` (**Ask Agent**) to clarify implementation details inline.
+   - Type review feedback and press `Ctrl+Enter` (or click **Add Comment**) to queue actionable changes.
+4. **Send or Export:** Forward comments directly inside **Agent Chat** (via a connected `agy` / `claude` session or API/CLI provider), click **Copy for Agent**, or click **Save to .review.md**.
+5. **Generated prompt format:**
 
 ```text
 review: you should do this per example instead of doing this
@@ -102,7 +150,7 @@ file_path/a/b/c.js:89
 
 ## Tech Stack
 
-- **Backend & CLI:** Go 1.21+ (`net/http`, `os/exec`, `//go:embed`)
+- **Backend & CLI:** Go 1.22+ (`net/http`, `os/exec`, `//go:embed`, pure-Go JSON-RPC LSP client)
 - **Frontend State:** [Alpine.js v3](https://alpinejs.dev/)
 - **Diff Engine:** [diff2html](https://diff2html.xyz/)
 - **Styling:** Custom GitHub Dark theme
@@ -114,11 +162,11 @@ file_path/a/b/c.js:89
 ### Unit Tests
 ```bash
 make test
-# or: go test . ./git ./server -v
+# or: go test -count=1 . ./git ./lsp ./server -v
 ```
 
 ### Playwright E2E Functional Tests (Pure Go, Zero npm)
-You can run the full browser automation suite directly using standard Go:
+Run the full browser automation suite directly using standard Go:
 ```bash
 make test-e2e
 # or: make review-e2e && ./review-e2e -test.v
