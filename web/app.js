@@ -71,6 +71,7 @@ function reviewApp() {
     inspectedSessionId: null,
     lspModalOpen: false,
     lspStatusLoading: false,
+    lspPollTimer: null,
     lspStatus: {
       masonBinDir: '',
       masonBinFound: false,
@@ -221,6 +222,36 @@ function reviewApp() {
       return list.filter(s => s.available || s.running).length;
     },
 
+    get lspRunningCount() {
+      const list = (this.lspStatus && this.lspStatus.servers) || [];
+      return list.filter(s => s.running).length;
+    },
+
+    get lspStartingCount() {
+      const list = (this.lspStatus && this.lspStatus.servers) || [];
+      return list.filter(s => !s.running && s.starting).length;
+    },
+
+    get lspSummaryBadge() {
+      if (this.lspRunningCount > 0) {
+        return `${this.lspRunningCount} running · ${this.lspAvailableCount} ready`;
+      }
+      if (this.lspStartingCount > 0) {
+        return `${this.lspStartingCount} starting · ${this.lspAvailableCount} ready`;
+      }
+      return `${this.lspAvailableCount} ready`;
+    },
+
+    get lspStatusTitle() {
+      if (this.lspRunningCount > 0) {
+        return `Language Server (LSP) status: ${this.lspRunningCount} running`;
+      }
+      if (this.lspStartingCount > 0) {
+        return `Language Server (LSP) status: ${this.lspStartingCount} starting...`;
+      }
+      return 'Language Server (LSP) status';
+    },
+
     async init() {
       if (this.initialized) return;
       this.initialized = true;
@@ -260,7 +291,7 @@ function reviewApp() {
           }
           if (this.lspModalOpen) {
             e.preventDefault();
-            this.lspModalOpen = false;
+            this.closeLspModal();
             return;
           }
           if (this.shortcutsModalOpen) {
@@ -3453,8 +3484,25 @@ function reviewApp() {
       return false;
     },
 
-    async loadLspStatus() {
-      this.lspStatusLoading = true;
+    clearLspPollTimer() {
+      if (this.lspPollTimer) {
+        clearTimeout(this.lspPollTimer);
+        this.lspPollTimer = null;
+      }
+    },
+
+    scheduleLspPoll() {
+      this.clearLspPollTimer();
+      this.lspPollTimer = setTimeout(() => {
+        this.lspPollTimer = null;
+        this.loadLspStatus(true);
+      }, 750);
+    },
+
+    async loadLspStatus(silent = false) {
+      if (!silent) {
+        this.lspStatusLoading = true;
+      }
       try {
         const res = await fetch('/api/lsp/status');
         if (res.ok) {
@@ -3464,17 +3512,31 @@ function reviewApp() {
             masonBinFound: Boolean(data.masonBinFound),
             servers: Array.isArray(data.servers) ? data.servers : []
           };
+          if (this.lspStartingCount > 0) {
+            this.scheduleLspPoll();
+          } else {
+            this.clearLspPollTimer();
+          }
         }
       } catch (err) {
         console.error('Error loading LSP status:', err);
       } finally {
-        this.lspStatusLoading = false;
+        if (!silent) {
+          this.lspStatusLoading = false;
+        }
       }
     },
 
     async openLspModal() {
       this.lspModalOpen = true;
       await this.loadLspStatus();
+    },
+
+    closeLspModal() {
+      this.lspModalOpen = false;
+      if (this.lspStartingCount === 0) {
+        this.clearLspPollTimer();
+      }
     },
 
     closeLspPopover() {

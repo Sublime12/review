@@ -190,3 +190,54 @@ func TestLSPEndpoints(t *testing.T) {
 		t.Errorf("expected 400 for empty file, got %d", rec.Code)
 	}
 }
+
+func TestLSPWarmupEndpoint(t *testing.T) {
+	repoDir := t.TempDir()
+	sampleFile := filepath.Join(repoDir, "sample.go")
+	if err := os.WriteFile(sampleFile, []byte("package sample\nvar Answer = 42\n"), 0644); err != nil {
+		t.Fatalf("write sample.go: %v", err)
+	}
+
+	t.Setenv("GO_WANT_SERVER_MOCK_LSP", "1")
+	t.Setenv("SERVER_MOCK_LSP_TARGET", sampleFile)
+
+	var emptyFS embed.FS
+	srv := NewServer(repoDir, emptyFS)
+	srv.SetLSPManager(lsp.NewManagerWithDiscovery(repoDir, lsp.DiscoveryResult{
+		Servers: map[string]lsp.ServerConfig{
+			"go": {
+				Name:         "mock-gopls",
+				Language:     "go",
+				Command:      os.Args[0],
+				Args:         []string{"-test.run=TestHelperServerMockLSP"},
+				Source:       "override",
+				ResolvedPath: os.Args[0],
+				Available:    true,
+			},
+		},
+	}))
+	defer srv.Close()
+
+	handler := srv.Handler()
+
+	// GET /api/lsp/warmup -> 405
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/lsp/warmup", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("expected 405 for GET warmup, got %d", rec.Code)
+	}
+
+	// POST /api/lsp/warmup with files returns warmed-up running status
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/lsp/warmup", bytes.NewBufferString(`{"files":["sample.go"]}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("warmup expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var statusResp lsp.StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode warmup status: %v", err)
+	}
+	if len(statusResp.Servers) != 1 || statusResp.Servers[0].Server != "mock-gopls" || !statusResp.Servers[0].Running {
+		t.Fatalf("expected mock-gopls running=true after warmup, got %+v", statusResp.Servers)
+	}
+}

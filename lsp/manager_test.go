@@ -230,3 +230,142 @@ func TestManagerHoverDefinitionAndResync(t *testing.T) {
 		t.Errorf("Expected error for path traversal")
 	}
 }
+
+func TestDetectLanguagesAndSkipDirs(t *testing.T) {
+	repoDir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+
+	mustWrite("cmd/app/main.go", "package main\n")
+	mustWrite("web/index.ts", "export const x = 1;\n")
+	mustWrite(".git/hooks/script.py", "print('ignored')\n")
+	mustWrite("node_modules/pkg/lib.rs", "fn main() {}\n")
+	mustWrite("vendor/dep/mod.rb", "puts 'ignored'\n")
+	mustWrite("app.py", "print('unavailable server')\n")
+
+	mgr := NewManagerWithDiscovery(repoDir, DiscoveryResult{
+		Servers: map[string]ServerConfig{
+			"go": {
+				Name:         "gopls",
+				Language:     "go",
+				Command:      "gopls",
+				ResolvedPath: "/usr/bin/gopls",
+				Available:    true,
+			},
+			"typescript": {
+				Name:         "typescript-language-server",
+				Language:     "typescript",
+				Command:      "typescript-language-server",
+				ResolvedPath: "/usr/bin/typescript-language-server",
+				Available:    true,
+			},
+			"rust": {
+				Name:         "rust-analyzer",
+				Language:     "rust",
+				Command:      "rust-analyzer",
+				ResolvedPath: "/usr/bin/rust-analyzer",
+				Available:    true,
+			},
+			"ruby": {
+				Name:         "solargraph",
+				Language:     "ruby",
+				Command:      "solargraph",
+				ResolvedPath: "/usr/bin/solargraph",
+				Available:    true,
+			},
+			"python": {
+				Name:      "pyright",
+				Language:  "python",
+				Command:   "pyright-langserver",
+				Available: false,
+			},
+		},
+	})
+	defer mgr.Close()
+
+	// Repo scan should detect go & typescript, skip .git/node_modules/vendor, and skip unavailable python
+	detected := mgr.DetectLanguages(nil)
+	if len(detected) != 2 || detected[0] != "go" || detected[1] != "typescript" {
+		t.Fatalf("Expected repo scan to detect [go typescript], got %v", detected)
+	}
+
+	// Explicit file list should also respect available servers and skip ignored directories
+	fromFiles := mgr.DetectLanguages([]string{
+		".git/objects/foo.rs",
+		"node_modules/dep/main.ts",
+		"pkg/service.go",
+		"script.py",
+	})
+	if len(fromFiles) != 1 || fromFiles[0] != "go" {
+		t.Fatalf("Expected explicit file list to detect [go], got %v", fromFiles)
+	}
+}
+
+func TestManagerWarmupStartsDetectedServers(t *testing.T) {
+	repoDir := t.TempDir()
+	mainFile := filepath.Join(repoDir, "main.go")
+	if err := os.WriteFile(mainFile, []byte("package main\nfunc main() {}\n"), 0644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+
+	t.Setenv("GO_WANT_MOCK_LSP", "1")
+	t.Setenv("MOCK_LSP_TARGET_FILE", mainFile)
+
+	mgr := NewManagerWithDiscovery(repoDir, DiscoveryResult{
+		Servers: map[string]ServerConfig{
+			"go": {
+				Name:         "mock-gopls",
+				Language:     "go",
+				Command:      os.Args[0],
+				Args:         []string{"-test.run=TestHelperMockLSP"},
+				Source:       "override",
+				ResolvedPath: os.Args[0],
+				Available:    true,
+			},
+			"python": {
+				Name:      "pyright",
+				Language:  "python",
+				Command:   "nonexistent-pyright",
+				Source:    "default",
+				Available: false,
+			},
+		},
+	})
+	defer mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	warmed := mgr.Warmup(ctx, nil)
+	if len(warmed) != 1 || warmed[0] != "go" {
+		t.Fatalf("Expected Warmup to start [go], got %v", warmed)
+	}
+
+	status := mgr.Status()
+	foundRunning := false
+	for _, s := range status.Servers {
+		if s.Language == "go" {
+			if !s.Running || s.Starting {
+				t.Fatalf("Expected go server Running=true, Starting=false after Warmup, got %+v", s)
+			}
+			foundRunning = true
+		}
+	}
+	if !foundRunning {
+		t.Fatalf("Expected go server in Status(), got %+v", status.Servers)
+	}
+
+	// Second Warmup should skip already-running server
+	warmedAgain := mgr.Warmup(ctx, []string{"main.go"})
+	if len(warmedAgain) != 0 {
+		t.Errorf("Expected second Warmup to skip already-running server, got %v", warmedAgain)
+	}
+}

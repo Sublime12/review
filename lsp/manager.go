@@ -73,6 +73,7 @@ type ServerStatus struct {
 	Source       string   `json:"source"`
 	ResolvedPath string   `json:"resolvedPath,omitempty"`
 	Available    bool     `json:"available"`
+	Starting     bool     `json:"starting"`
 	Running      bool     `json:"running"`
 	Error        string   `json:"error,omitempty"`
 }
@@ -116,9 +117,12 @@ type docState struct {
 }
 
 type managedClient struct {
+	initMu sync.Mutex
+
 	mu         sync.Mutex
 	config     ServerConfig
 	client     *Client
+	starting   bool
 	openedDocs map[string]docState
 	lastError  string
 }
@@ -126,6 +130,10 @@ type managedClient struct {
 type Manager struct {
 	repoRoot  string
 	discovery DiscoveryResult
+
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	warmupWG   sync.WaitGroup
 
 	mu      sync.Mutex
 	clients map[string]*managedClient
@@ -148,11 +156,197 @@ func NewManagerWithDiscovery(repoRoot string, discovery DiscoveryResult) *Manage
 	if discovery.Servers == nil {
 		discovery.Servers = make(map[string]ServerConfig)
 	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Manager{
-		repoRoot:  repoRoot,
-		discovery: discovery,
-		clients:   make(map[string]*managedClient),
+		repoRoot:   repoRoot,
+		discovery:  discovery,
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+		clients:    make(map[string]*managedClient),
 	}
+}
+
+func (m *Manager) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
+var skippedWalkDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	"vendor":       true,
+	"dist":         true,
+	"build":        true,
+}
+
+const maxDetectWalkEntries = 2000
+
+func shouldSkipRelPath(relPath string) bool {
+	slashed := filepath.ToSlash(filepath.Clean(relPath))
+	parts := strings.Split(slashed, "/")
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		isDirPart := i < len(parts)-1
+		if isDirPart && (skippedWalkDirs[part] || strings.HasPrefix(part, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) DetectLanguages(files []string) []string {
+	m.mu.Lock()
+	availableLangs := make(map[string]bool)
+	for lang, cfg := range m.discovery.Servers {
+		if cfg.Available && cfg.ResolvedPath != "" {
+			availableLangs[lang] = true
+		}
+	}
+	m.mu.Unlock()
+
+	if len(availableLangs) == 0 {
+		return nil
+	}
+
+	found := make(map[string]bool)
+	recordFile := func(p string) bool {
+		lang := LanguageForFile(p)
+		if lang != "" && availableLangs[lang] {
+			found[lang] = true
+			if len(found) == len(availableLangs) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if len(files) > 0 {
+		for _, f := range files {
+			if shouldSkipRelPath(f) {
+				continue
+			}
+			if recordFile(f) {
+				break
+			}
+		}
+	} else if m.repoRoot != "" {
+		visited := 0
+		_ = filepath.WalkDir(m.repoRoot, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if path == m.repoRoot {
+				return nil
+			}
+			name := d.Name()
+			if d.IsDir() {
+				if skippedWalkDirs[name] || strings.HasPrefix(name, ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			visited++
+			if visited > maxDetectWalkEntries {
+				return filepath.SkipAll
+			}
+			if recordFile(path) {
+				return filepath.SkipAll
+			}
+			return nil
+		})
+	}
+
+	if len(found) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(found))
+	for lang := range found {
+		result = append(result, lang)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func (m *Manager) Warmup(ctx context.Context, files []string) []string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if m.isClosed() {
+		return nil
+	}
+
+	langs := m.DetectLanguages(files)
+	if len(langs) == 0 {
+		return nil
+	}
+
+	toStart := make([]string, 0, len(langs))
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	for _, lang := range langs {
+		if mc, ok := m.clients[lang]; ok {
+			mc.mu.Lock()
+			running := mc.client != nil && mc.client.Alive()
+			mc.mu.Unlock()
+			if running {
+				continue
+			}
+		}
+		toStart = append(toStart, lang)
+	}
+	if len(toStart) == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	m.warmupWG.Add(1)
+	m.mu.Unlock()
+	defer m.warmupWG.Done()
+
+	var (
+		wg       sync.WaitGroup
+		warmedMu sync.Mutex
+		warmed   []string
+	)
+	for _, lang := range toStart {
+		wg.Add(1)
+		go func(language string) {
+			defer wg.Done()
+			mc, _, errMsg := m.ensureClient(ctx, language)
+			if errMsg == "" && mc != nil {
+				warmedMu.Lock()
+				warmed = append(warmed, language)
+				warmedMu.Unlock()
+			}
+		}(lang)
+	}
+	wg.Wait()
+	sort.Strings(warmed)
+	return warmed
+}
+
+func (m *Manager) WarmupAsync(files []string) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.warmupWG.Add(1)
+	baseCtx := m.baseCtx
+	m.mu.Unlock()
+
+	filesCopy := cloneStrings(files)
+	go func() {
+		defer m.warmupWG.Done()
+		ctx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		defer cancel()
+		m.Warmup(ctx, filesCopy)
+	}()
 }
 
 func (m *Manager) Status() StatusResponse {
@@ -174,6 +368,8 @@ func (m *Manager) Status() StatusResponse {
 			mc.mu.Lock()
 			if mc.client != nil && mc.client.Alive() {
 				st.Running = true
+			} else if mc.starting {
+				st.Starting = true
 			}
 			st.Error = mc.lastError
 			mc.mu.Unlock()
@@ -184,6 +380,9 @@ func (m *Manager) Status() StatusResponse {
 	sort.Slice(servers, func(i, j int) bool {
 		if servers[i].Running != servers[j].Running {
 			return servers[i].Running
+		}
+		if servers[i].Starting != servers[j].Starting {
+			return servers[i].Starting
 		}
 		if servers[i].Available != servers[j].Available {
 			return servers[i].Available
@@ -242,7 +441,17 @@ func (m *Manager) Hover(ctx context.Context, relFile string, line, character int
 		character = 0
 	}
 
-	hover, err := mc.client.Hover(ctx, uri, lspLine, character)
+	client := mc.getClient()
+	if client == nil {
+		return HoverResponse{
+			Available: true,
+			Language:  lang,
+			Server:    cfg.Name,
+			Error:     "language server is not running",
+		}, nil
+	}
+
+	hover, err := client.Hover(ctx, uri, lspLine, character)
 	if err != nil {
 		return HoverResponse{
 			Available: true,
@@ -315,11 +524,22 @@ func (m *Manager) queryLocations(ctx context.Context, relFile string, line, char
 		character = 0
 	}
 
+	client := mc.getClient()
+	if client == nil {
+		return LocationsResponse{
+			Available: true,
+			Locations: []LocationItem{},
+			Language:  lang,
+			Server:    cfg.Name,
+			Error:     "language server is not running",
+		}, nil
+	}
+
 	var locs []Location
 	if isTypeDef {
-		locs, err = mc.client.TypeDefinition(ctx, uri, lspLine, character)
+		locs, err = client.TypeDefinition(ctx, uri, lspLine, character)
 	} else {
-		locs, err = mc.client.Definition(ctx, uri, lspLine, character)
+		locs, err = client.Definition(ctx, uri, lspLine, character)
 	}
 	if err != nil {
 		return LocationsResponse{
@@ -363,6 +583,15 @@ func (m *Manager) validateFile(relFile string) (string, string, error) {
 	return absPath, LanguageForFile(absPath), nil
 }
 
+func (mc *managedClient) getClient() *Client {
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	if mc.client != nil && mc.client.Alive() {
+		return mc.client
+	}
+	return nil
+}
+
 func (m *Manager) ensureClient(ctx context.Context, lang string) (*managedClient, ServerConfig, string) {
 	m.mu.Lock()
 	if m.closed {
@@ -386,32 +615,76 @@ func (m *Manager) ensureClient(ctx context.Context, lang string) (*managedClient
 		}
 		m.clients[lang] = mc
 	}
+	baseCtx := m.baseCtx
 	m.mu.Unlock()
 
-	mc.mu.Lock()
-	defer mc.mu.Unlock()
-
-	if mc.client != nil && mc.client.Alive() {
+	if mc.getClient() != nil {
 		return mc, cfg, ""
+	}
+
+	mc.initMu.Lock()
+	defer mc.initMu.Unlock()
+
+	if m.isClosed() {
+		return nil, cfg, "LSP manager is closed"
+	}
+	if mc.getClient() != nil {
+		return mc, cfg, ""
+	}
+
+	mc.mu.Lock()
+	mc.starting = true
+	mc.mu.Unlock()
+	defer func() {
+		mc.mu.Lock()
+		mc.starting = false
+		mc.mu.Unlock()
+	}()
+
+	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	stopCancel := context.AfterFunc(baseCtx, cancel)
+	defer stopCancel()
+
+	if err := initCtx.Err(); err != nil {
+		return nil, cfg, fmt.Sprintf("Failed to start %s: %v", cfg.Name, err)
 	}
 
 	client, err := NewClient(cfg.ResolvedPath, cfg.Args, m.repoRoot, nil)
 	if err != nil {
+		mc.mu.Lock()
 		mc.lastError = err.Error()
+		mc.mu.Unlock()
 		return nil, cfg, fmt.Sprintf("Failed to start %s: %v", cfg.Name, err)
 	}
 
-	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	if err := client.Initialize(initCtx, pathToURI(m.repoRoot)); err != nil {
-		_ = client.Shutdown(context.Background())
-		mc.lastError = err.Error()
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_ = client.Shutdown(shutCtx)
+		shutCancel()
+		if !m.isClosed() {
+			mc.mu.Lock()
+			mc.lastError = err.Error()
+			mc.mu.Unlock()
+		}
 		return nil, cfg, fmt.Sprintf("Failed to initialize %s: %v", cfg.Name, err)
 	}
 
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		_ = client.Shutdown(shutCtx)
+		shutCancel()
+		return nil, cfg, "LSP manager is closed"
+	}
+	mc.mu.Lock()
 	mc.client = client
 	mc.openedDocs = make(map[string]docState)
 	mc.lastError = ""
+	mc.starting = false
+	mc.mu.Unlock()
+	m.mu.Unlock()
 	return mc, cfg, ""
 }
 
@@ -485,6 +758,15 @@ func (m *Manager) Close() {
 		return
 	}
 	m.closed = true
+	cancelBase := m.baseCancel
+	m.mu.Unlock()
+
+	if cancelBase != nil {
+		cancelBase()
+	}
+	m.warmupWG.Wait()
+
+	m.mu.Lock()
 	clients := make([]*managedClient, 0, len(m.clients))
 	for _, mc := range m.clients {
 		clients = append(clients, mc)
@@ -495,11 +777,13 @@ func (m *Manager) Close() {
 	defer cancel()
 	for _, mc := range clients {
 		mc.mu.Lock()
-		if mc.client != nil {
-			_ = mc.client.Shutdown(ctx)
-			mc.client = nil
-		}
+		c := mc.client
+		mc.client = nil
+		mc.starting = false
 		mc.mu.Unlock()
+		if c != nil {
+			_ = c.Shutdown(ctx)
+		}
 	}
 }
 

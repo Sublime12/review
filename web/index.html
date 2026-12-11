@@ -101,12 +101,13 @@
           <span>Sessions</span>
         </button>
 
-        <button type="button" class="btn btn-secondary lsp-status-btn" @click="openLspModal()" title="Language Server (LSP) status">
+        <button type="button" class="btn btn-secondary lsp-status-btn" @click="openLspModal()" :title="lspStatusTitle">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <path d="M4.72 3.22a.75.75 0 0 1 1.06 1.06L2.06 8l3.72 3.72a.75.75 0 1 1-1.06 1.06L.47 8.53a.75.75 0 0 1 0-1.06l4.25-4.25Zm6.56 0a.75.75 0 1 0-1.06 1.06L13.94 8l-3.72 3.72a.75.75 0 1 0 1.06 1.06l4.25-4.25a.75.75 0 0 0 0-1.06l-4.25-4.25Z"/>
           </svg>
           <span>LSP</span>
-          <span class="lsp-dot" :class="{ 'is-ready': lspAvailableCount > 0 }"></span>
+          <span class="lsp-dot" :class="{ 'is-running': lspRunningCount > 0, 'is-starting': lspRunningCount === 0 && lspStartingCount > 0, 'is-ready': lspRunningCount === 0 && lspStartingCount === 0 && lspAvailableCount > 0 }"></span>
+          <span class="lsp-running-badge" x-show="lspRunningCount > 0" x-text="lspRunningCount"></span>
         </button>
 
         <button type="button" class="btn btn-secondary all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
@@ -716,16 +717,16 @@
   </template>
 
   <template x-if="lspModalOpen">
-    <div class="comments-modal-backdrop lsp-modal-backdrop" @click.self="lspModalOpen = false">
+    <div class="comments-modal-backdrop lsp-modal-backdrop" @click.self="closeLspModal()">
       <div class="comments-modal lsp-modal" role="dialog" aria-modal="true" aria-label="Language Servers (LSP)">
         <div class="comments-modal-header">
           <div class="comments-modal-title">
             <h2>Language Servers (LSP)</h2>
-            <span class="comments-count-pill" x-text="lspAvailableCount + ' ready'"></span>
+            <span class="comments-count-pill" x-text="lspSummaryBadge"></span>
           </div>
           <div class="lsp-modal-header-actions">
             <button type="button" class="btn btn-secondary btn-xs" @click="loadLspStatus()">Refresh</button>
-            <button type="button" class="icon-btn modal-close-btn" @click="lspModalOpen = false" title="Close (Esc)">&times;</button>
+            <button type="button" class="icon-btn modal-close-btn" @click="closeLspModal()" title="Close (Esc)">&times;</button>
           </div>
         </div>
 
@@ -782,8 +783,8 @@
                       <td><code class="lsp-cmd-cell" :title="srv.resolvedPath || srv.command" x-text="srv.command + (srv.args && srv.args.length ? ' ' + srv.args.join(' ') : '')"></code></td>
                       <td>
                         <span class="lsp-pill"
-                              :class="srv.running ? 'is-running' : (srv.available ? 'is-available' : 'is-missing')"
-                              x-text="srv.running ? 'Running' : (srv.available ? 'Available' : 'Not installed')"></span>
+                              :class="srv.running ? 'is-running' : (srv.starting ? 'is-starting' : (srv.available ? 'is-available' : 'is-missing'))"
+                              x-text="srv.running ? 'Running' : (srv.starting ? 'Starting...' : (srv.available ? 'Available' : 'Not installed'))"></span>
                       </td>
                     </tr>
                   </template>

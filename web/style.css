@@ -2398,8 +2398,44 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 .lsp-dot.is-ready {
+  background-color: var(--gh-link);
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.2);
+}
+
+.lsp-dot.is-starting {
+  background-color: #d29922;
+  box-shadow: 0 0 0 2px rgba(210, 153, 34, 0.25);
+  animation: lspPulse 1.2s ease-in-out infinite;
+}
+
+.lsp-dot.is-running {
   background-color: var(--gh-green-text);
-  box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.2);
+  box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.28);
+}
+
+.lsp-running-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1;
+  background-color: rgba(46, 160, 67, 0.2);
+  color: var(--gh-green-text);
+  border: 1px solid var(--gh-green-border);
+}
+
+@keyframes lspPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .lsp-modal {
@@ -2550,6 +2586,12 @@ tr.has-stacked-expanders > td.d2h-info,
   background-color: rgba(46, 160, 67, 0.2);
   color: var(--gh-green-text);
   border: 1px solid var(--gh-green-border);
+}
+
+.lsp-pill.is-starting {
+  background-color: rgba(210, 153, 34, 0.18);
+  color: #e3b341;
+  border: 1px solid rgba(210, 153, 34, 0.45);
 }
 
 .lsp-pill.is-available {

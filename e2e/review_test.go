@@ -2515,12 +2515,12 @@ func TestAgentHarnessChatE2E(t *testing.T) {
 	}
 
 	// Verify provider summary updated and settings collapsed
-	summaryText, err := modal.Locator(".agent-provider-pill").TextContent()
-	if err != nil {
-		t.Fatalf("Failed to read provider pill: %v", err)
-	}
-	if !strings.Contains(summaryText, "gpt-4o-mock") {
-		t.Errorf("Expected provider pill to contain gpt-4o-mock, got %q", summaryText)
+	if err := modal.Locator(".agent-provider-pill:has-text('gpt-4o-mock')").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		summaryText, _ := modal.Locator(".agent-provider-pill").TextContent()
+		t.Fatalf("Expected provider pill to contain gpt-4o-mock, got %q (err=%v)", summaryText, err)
 	}
 
 	// Send a message with includeComments enabled
@@ -2847,10 +2847,13 @@ func TestLSPStatusModal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to read LSP modal text: %v", err)
 	}
-	for _, want := range []string{"Language Servers (LSP)", "mock-gopls", "Available", "Hover / type info", "Go to definition", "Type definition"} {
+	for _, want := range []string{"Language Servers (LSP)", "mock-gopls", "Hover / type info", "Go to definition", "Type definition"} {
 		if !strings.Contains(modalText, want) {
 			t.Errorf("Expected LSP modal to contain %q, got:\n%s", want, modalText)
 		}
+	}
+	if !strings.Contains(modalText, "Running") && !strings.Contains(modalText, "Starting...") && !strings.Contains(modalText, "Available") {
+		t.Errorf("Expected LSP modal to show Running, Starting..., or Available status, got:\n%s", modalText)
 	}
 
 	if err := page.Keyboard().Press("Escape"); err != nil {
@@ -2858,6 +2861,53 @@ func TestLSPStatusModal(t *testing.T) {
 	}
 	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
 		t.Fatalf("LSP modal did not close on Escape: %v", err)
+	}
+}
+
+func TestLSPAutoWarmupOnStartup(t *testing.T) {
+	baseURL, cleanup := startServerWithMockLSP(t)
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+
+	lspBtn := page.Locator(".lsp-status-btn")
+	if err := lspBtn.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP button not visible: %v", err)
+	}
+	if err := lspBtn.Click(); err != nil {
+		t.Fatalf("Failed to click LSP button: %v", err)
+	}
+
+	modal := page.Locator(".lsp-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP modal did not open: %v", err)
+	}
+
+	// Without clicking any symbol, mock-gopls should automatically warm up and report Running
+	runningPill := modal.Locator("tr", playwright.LocatorLocatorOptions{HasText: "mock-gopls"}).Locator(".lsp-pill.is-running")
+	if err := runningPill.WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(8000),
+	}); err != nil {
+		modalText, _ := modal.TextContent()
+		t.Fatalf("Expected mock-gopls to automatically warm up and show Running: %v\nModal text:\n%s", err, modalText)
+	}
+
+	pillText, _ := runningPill.TextContent()
+	if strings.TrimSpace(pillText) != "Running" {
+		t.Errorf("Expected status pill text 'Running', got %q", pillText)
+	}
+
+	// Header dot should also indicate running state
+	if err := page.Locator(".lsp-status-btn .lsp-dot.is-running").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(3000),
+	}); err != nil {
+		t.Errorf("Expected header LSP dot to show running state: %v", err)
 	}
 }
 

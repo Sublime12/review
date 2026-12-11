@@ -3,9 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Sublime12/local_code_review/lsp"
 )
 
 type lspPositionRequest struct {
@@ -14,12 +18,45 @@ type lspPositionRequest struct {
 	Character int    `json:"character"`
 }
 
+type lspWarmupRequest struct {
+	Files []string `json:"files,omitempty"`
+}
+
 func (s *Server) handleLSPStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.lspManager.Status())
+	mgr := s.getLSPManager()
+	if mgr == nil {
+		writeJSON(w, http.StatusOK, lsp.StatusResponse{Servers: []lsp.ServerStatus{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, mgr.Status())
+}
+
+func (s *Server) handleLSPWarmup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req lspWarmupRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
+	}
+	mgr := s.getLSPManager()
+	if mgr == nil {
+		writeJSON(w, http.StatusOK, lsp.StatusResponse{Servers: []lsp.ServerStatus{}})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	mgr.Warmup(ctx, req.Files)
+	writeJSON(w, http.StatusOK, mgr.Status())
 }
 
 func (s *Server) handleLSPHover(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +67,8 @@ func (s *Server) handleLSPHover(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	resp, err := s.lspManager.Hover(ctx, req.File, req.Line, req.Character)
+	mgr := s.getLSPManager()
+	resp, err := mgr.Hover(ctx, req.File, req.Line, req.Character)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -46,7 +84,8 @@ func (s *Server) handleLSPDefinition(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	resp, err := s.lspManager.Definition(ctx, req.File, req.Line, req.Character)
+	mgr := s.getLSPManager()
+	resp, err := mgr.Definition(ctx, req.File, req.Line, req.Character)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -62,7 +101,8 @@ func (s *Server) handleLSPTypeDefinition(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	resp, err := s.lspManager.TypeDefinition(ctx, req.File, req.Line, req.Character)
+	mgr := s.getLSPManager()
+	resp, err := mgr.TypeDefinition(ctx, req.File, req.Line, req.Character)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

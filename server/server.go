@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Sublime12/local_code_review/git"
 	"github.com/Sublime12/local_code_review/lsp"
@@ -21,6 +22,7 @@ type Server struct {
 	store       *CommentStore
 	agent       *AgentManager
 	sessions    *SessionStore
+	lspMu       sync.RWMutex
 	lspManager  *lsp.Manager
 	webFS       embed.FS
 }
@@ -39,19 +41,32 @@ func NewServer(repoRoot string, webFS embed.FS, defaultRef ...string) *Server {
 		webFS:      webFS,
 	}
 	srv.initSessions()
+	srv.lspManager.WarmupAsync(nil)
 	return srv
 }
 
+func (s *Server) getLSPManager() *lsp.Manager {
+	s.lspMu.RLock()
+	defer s.lspMu.RUnlock()
+	return s.lspManager
+}
+
 func (s *Server) SetLSPManager(m *lsp.Manager) {
-	if s.lspManager != nil {
-		s.lspManager.Close()
-	}
+	s.lspMu.Lock()
+	prev := s.lspManager
 	s.lspManager = m
+	s.lspMu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
+	if m != nil {
+		m.WarmupAsync(nil)
+	}
 }
 
 func (s *Server) Close() {
-	if s.lspManager != nil {
-		s.lspManager.Close()
+	if mgr := s.getLSPManager(); mgr != nil {
+		mgr.Close()
 	}
 }
 
@@ -78,6 +93,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/activate", s.handleSessionActivate)
 	mux.HandleFunc("/api/lsp/status", s.handleLSPStatus)
+	mux.HandleFunc("/api/lsp/warmup", s.handleLSPWarmup)
 	mux.HandleFunc("/api/lsp/hover", s.handleLSPHover)
 	mux.HandleFunc("/api/lsp/definition", s.handleLSPDefinition)
 	mux.HandleFunc("/api/lsp/type-definition", s.handleLSPTypeDefinition)
@@ -132,6 +148,15 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	}
 
 	fileLines := git.GetDiffFileLines(s.repoRoot, diffText)
+	if len(fileLines) > 0 {
+		if mgr := s.getLSPManager(); mgr != nil {
+			diffFiles := make([]string, 0, len(fileLines))
+			for f := range fileLines {
+				diffFiles = append(diffFiles, f)
+			}
+			mgr.WarmupAsync(diffFiles)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"diff":      diffText,
@@ -319,6 +344,11 @@ func (s *Server) handleCodebaseFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	if files == nil {
 		files = []string{}
+	}
+	if len(files) > 0 {
+		if mgr := s.getLSPManager(); mgr != nil {
+			mgr.WarmupAsync(files)
+		}
 	}
 	fileLines, binaryFiles, totalLines := git.SummarizeRepoFiles(s.repoRoot, files)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
