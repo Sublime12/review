@@ -3277,3 +3277,152 @@ func TestVisibleCodeCursorAndPeekDefinition(t *testing.T) {
 		t.Fatalf("Cursor bar did not hide on Escape: %v", err)
 	}
 }
+
+func TestAgentConnectedLocalSessionsE2E(t *testing.T) {
+	mockLS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/product.v1.ConversationService/ListConversations" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"conversations": []map[string]interface{}{
+				{
+					"id": "e2e-agy-1111-1111-1111-111111111111",
+					"annotations": map[string]interface{}{
+						"title":    "Agy Live Code Review",
+						"archived": false,
+					},
+					"state": map[string]interface{}{
+						"runState":   "RUN_STATE_RUNNING",
+						"updateTime": time.Now().UTC().Format(time.RFC3339),
+					},
+				},
+			},
+		})
+	}))
+	defer mockLS.Close()
+
+	claudeProjectsDir := t.TempDir()
+	projDir := filepath.Join(claudeProjectsDir, "e2e-repo")
+	if err := os.MkdirAll(projDir, 0755); err != nil {
+		t.Fatalf("mkdir claude project dir: %v", err)
+	}
+	repoJSON, _ := json.Marshal(testRepoRoot)
+	claudeJSONL := fmt.Sprintf(
+		"{\"type\":\"user\",\"sessionId\":\"e2e-claude-session-1\",\"cwd\":%s,\"gitBranch\":\"main\",\"timestamp\":%q,\"message\":{\"role\":\"user\",\"content\":\"Help refactor\"}}\n"+
+			"{\"type\":\"summary\",\"summary\":\"Claude Refactor Assistant\",\"timestamp\":%q}\n",
+		string(repoJSON),
+		time.Now().UTC().Format(time.RFC3339),
+		time.Now().UTC().Format(time.RFC3339),
+	)
+	if err := os.WriteFile(filepath.Join(projDir, "e2e-claude-session-1.jsonl"), []byte(claudeJSONL), 0644); err != nil {
+		t.Fatalf("write claude session file: %v", err)
+	}
+
+	binDir := t.TempDir()
+	writeMockBin := func(name string) string {
+		p := filepath.Join(binDir, name)
+		script := fmt.Sprintf("#!/bin/sh\nprompt=$(cat)\nprintf \"Forwarded to %s (%%s): %%s\" \"$*\" \"$prompt\"\n", name)
+		if err := os.WriteFile(p, []byte(script), 0755); err != nil {
+			t.Fatalf("write mock %s bin: %v", name, err)
+		}
+		return p
+	}
+
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", strings.TrimPrefix(mockLS.URL, "http://"))
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "e2e-csrf-token")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("REVIEW_CLAUDE_PROJECTS_DIR", claudeProjectsDir)
+	t.Setenv("REVIEW_AGY_BIN", writeMockBin("agy"))
+	t.Setenv("REVIEW_CLAUDE_BIN", writeMockBin("claude"))
+
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+
+	page, err := browser.NewPage()
+	if err != nil {
+		t.Fatalf("Could not create page: %v", err)
+	}
+	defer page.Close()
+
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Could not goto %s: %v", baseURL, err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible,
+	}); err != nil {
+		t.Fatalf("Diff did not render: %v", err)
+	}
+
+	if err := page.Locator(".agent-chat-btn").Click(); err != nil {
+		t.Fatalf("Failed to open Agent modal: %v", err)
+	}
+	modal := page.Locator(".agent-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Agent modal did not open: %v", err)
+	}
+
+	agyChip := modal.Locator(".agent-session-chip[data-harness='agy'][data-session-id='e2e-agy-1111-1111-1111-111111111111']")
+	claudeChip := modal.Locator(".agent-session-chip[data-harness='claude'][data-session-id='e2e-claude-session-1']")
+	if err := agyChip.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Expected agy session chip to be discovered: %v", err)
+	}
+	if err := claudeChip.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Expected claude session chip to be discovered: %v", err)
+	}
+
+	// Connect to agy session and forward a message
+	if err := agyChip.Click(); err != nil {
+		t.Fatalf("Failed to click agy session chip: %v", err)
+	}
+	if err := modal.Locator(".agent-provider-pill:has-text('Agy Live Code Review')").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		pillText, _ := modal.Locator(".agent-provider-pill").TextContent()
+		t.Fatalf("Expected provider pill to show Agy Live Code Review, got %q (err=%v)", pillText, err)
+	}
+
+	if err := modal.Locator(".agent-message-input").Fill("Review my diff"); err != nil {
+		t.Fatalf("Failed to fill agent message: %v", err)
+	}
+	if err := modal.Locator(".agent-send-btn").Click(); err != nil {
+		t.Fatalf("Failed to click Send: %v", err)
+	}
+	firstReply := modal.Locator(".agent-message-assistant .agent-message-body").First()
+	if err := firstReply.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Agy reply did not appear: %v", err)
+	}
+	firstReplyText, _ := firstReply.TextContent()
+	if !strings.Contains(firstReplyText, "Forwarded to agy (--resume e2e-agy-1111-1111-1111-111111111111 -p): Review my diff") {
+		t.Errorf("Unexpected agy forwarded reply: %q", firstReplyText)
+	}
+
+	// Switch to claude session and forward a second message
+	if err := claudeChip.Click(); err != nil {
+		t.Fatalf("Failed to click claude session chip: %v", err)
+	}
+	if err := modal.Locator(".agent-provider-pill:has-text('Claude Refactor Assistant')").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		pillText, _ := modal.Locator(".agent-provider-pill").TextContent()
+		t.Fatalf("Expected provider pill to show Claude Refactor Assistant, got %q (err=%v)", pillText, err)
+	}
+
+	if err := modal.Locator(".agent-message-input").Fill("Check edge cases"); err != nil {
+		t.Fatalf("Failed to fill second agent message: %v", err)
+	}
+	if err := modal.Locator(".agent-send-btn").Click(); err != nil {
+		t.Fatalf("Failed to click Send for claude: %v", err)
+	}
+	secondReply := modal.Locator(".agent-message-assistant .agent-message-body").Nth(1)
+	if err := secondReply.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Claude reply did not appear: %v", err)
+	}
+	secondReplyText, _ := secondReply.TextContent()
+	if !strings.Contains(secondReplyText, "Forwarded to claude (--resume e2e-claude-session-1 -p): Check edge cases") {
+		t.Errorf("Unexpected claude forwarded reply: %q", secondReplyText)
+	}
+}

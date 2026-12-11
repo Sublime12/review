@@ -597,13 +597,14 @@
                       class="select-input agent-provider-select"
                       x-model="agentConfigForm.provider"
                       @change="onAgentProviderChange()">
+                <option value="local">Connected Session (agy / claude)</option>
                 <option value="anthropic">Anthropic API</option>
                 <option value="openai">OpenAI-compatible API</option>
                 <option value="cli">Local CLI</option>
               </select>
             </div>
 
-            <template x-if="agentConfigForm.provider !== 'cli'">
+            <template x-if="agentConfigForm.provider === 'anthropic' || agentConfigForm.provider === 'openai'">
               <div class="agent-field">
                 <label for="agent-model-input">Model</label>
                 <input id="agent-model-input"
@@ -614,7 +615,7 @@
               </div>
             </template>
 
-            <template x-if="agentConfigForm.provider !== 'cli'">
+            <template x-if="agentConfigForm.provider === 'anthropic' || agentConfigForm.provider === 'openai'">
               <div class="agent-field">
                 <label for="agent-baseurl-input">Base URL</label>
                 <input id="agent-baseurl-input"
@@ -625,7 +626,7 @@
               </div>
             </template>
 
-            <template x-if="agentConfigForm.provider !== 'cli'">
+            <template x-if="agentConfigForm.provider === 'anthropic' || agentConfigForm.provider === 'openai'">
               <div class="agent-field">
                 <label for="agent-apikey-input">
                   <span>API Key</span>
@@ -655,13 +656,24 @@
                        placeholder="claude -p (or agy, or custom command with optional {{prompt}})">
               </div>
             </template>
+
+            <template x-if="agentConfigForm.provider === 'local'">
+              <div class="agent-field agent-field-full">
+                <label>Selected Session</label>
+                <div class="agent-selected-session-summary"
+                     x-text="agentConfigForm.sessionId ? ((agentConfigForm.sessionHarness || 'session') + ' · ' + (agentConfigForm.sessionTitle || agentConfigForm.sessionId)) : 'Pick an active agy or claude session from the Connected Sessions bar below.'"></div>
+              </div>
+            </template>
           </div>
 
           <div class="agent-settings-actions">
+            <span class="agent-settings-hint" x-show="agentConfigForm.provider === 'local'">
+              Forwards prompts directly to the selected local <code>agy</code> or <code>claude</code> session via <code>--resume</code>.
+            </span>
             <span class="agent-settings-hint" x-show="agentConfigForm.provider === 'cli'">
               Runs in repository root. Prompt is sent via stdin unless <code>{{prompt}}</code> is used.
             </span>
-            <span class="agent-settings-hint" x-show="agentConfigForm.provider !== 'cli'">
+            <span class="agent-settings-hint" x-show="agentConfigForm.provider === 'anthropic' || agentConfigForm.provider === 'openai'">
               Stored locally with 0600 permissions, or read from environment variables.
             </span>
             <button type="button"
@@ -670,6 +682,44 @@
                     @click="saveAgentConfig()">
               <span x-text="agentSavingConfig ? 'Saving...' : 'Save Settings'"></span>
             </button>
+          </div>
+        </div>
+
+        <div class="agent-sessions-bar">
+          <div class="agent-sessions-bar-header">
+            <div class="agent-sessions-bar-title">
+              <span>Connected Sessions</span>
+              <span class="agent-sessions-count" x-text="agentLocalSessions.length"></span>
+            </div>
+            <button type="button"
+                    class="btn btn-secondary btn-sm agent-sessions-refresh-btn"
+                    :disabled="agentLocalSessionsLoading"
+                    @click="loadAgentLocalSessions()">
+              <span x-text="agentLocalSessionsLoading ? 'Scanning...' : 'Refresh'"></span>
+            </button>
+          </div>
+
+          <div class="agent-sessions-empty" x-show="!agentLocalSessionsLoading && agentLocalSessions.length === 0">
+            No active <code>agy</code> or <code>claude</code> sessions found on this machine.
+          </div>
+
+          <div class="agent-sessions-list" x-show="agentLocalSessions.length > 0">
+            <template x-for="sess in agentLocalSessions" :key="sess.harness + ':' + sess.id">
+              <button type="button"
+                      class="agent-session-chip"
+                      :class="{ 'active': isLocalSessionConnected(sess) }"
+                      :data-harness="sess.harness"
+                      :data-session-id="sess.id"
+                      @click="connectLocalSession(sess)"
+                      :title="sess.title + (sess.projectPath ? ' (' + sess.projectPath + ')' : '')">
+                <span class="agent-session-status-dot" :class="'status-' + (sess.status || 'recent')" :title="sess.status || 'recent'"></span>
+                <span class="agent-session-harness" :class="'harness-' + sess.harness" x-text="sess.harness"></span>
+                <span class="agent-session-title" x-text="sess.title"></span>
+                <span class="agent-session-tag agent-session-tag-current" x-show="sess.isCurrent">current</span>
+                <span class="agent-session-tag agent-session-tag-repo" x-show="sess.matchesRepo && !sess.isCurrent">this repo</span>
+                <span class="agent-session-age" x-text="formatSessionAge(sess.updatedAt)"></span>
+              </button>
+            </template>
           </div>
         </div>
 

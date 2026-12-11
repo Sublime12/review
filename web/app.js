@@ -47,15 +47,25 @@ function reviewApp() {
       baseUrl: 'https://api.anthropic.com',
       cliCommand: 'claude -p',
       hasApiKey: false,
-      envKeySet: false
+      envKeySet: false,
+      sessionHarness: '',
+      sessionId: '',
+      sessionTitle: ''
     },
     agentConfigForm: {
       provider: 'anthropic',
       model: 'claude-sonnet-4-20250514',
       baseUrl: 'https://api.anthropic.com',
       cliCommand: 'claude -p',
-      apiKey: ''
+      apiKey: '',
+      sessionHarness: '',
+      sessionId: '',
+      sessionTitle: ''
     },
+    agentLocalSessions: [],
+    agentLocalSessionsLoading: false,
+    agentAgyAvailable: false,
+    agentClaudeAvailable: false,
     agentMessages: [],
     agentDraft: '',
     agentIncludeComments: true,
@@ -200,6 +210,14 @@ function reviewApp() {
 
     get agentProviderSummary() {
       const cfg = this.agentConfig || {};
+      if (cfg.provider === 'local') {
+        if (cfg.sessionId) {
+          const harness = cfg.sessionHarness || 'session';
+          const label = cfg.sessionTitle || cfg.sessionId.slice(0, 8);
+          return `${harness} · ${label}`;
+        }
+        return 'Connected Session · Select below';
+      }
       if (cfg.provider === 'cli') {
         return `CLI · ${cfg.cliCommand || 'claude -p'}`;
       }
@@ -3050,7 +3068,11 @@ function reviewApp() {
     async openAgentModal() {
       this.agentModalOpen = true;
       this.agentError = '';
-      await Promise.all([this.loadAgentConfig(), this.loadAgentMessages()]);
+      await Promise.all([
+        this.loadAgentConfig(),
+        this.loadAgentMessages(),
+        this.loadAgentLocalSessions()
+      ]);
       this.scrollAgentMessagesToBottom();
     },
 
@@ -3058,26 +3080,105 @@ function reviewApp() {
       this.agentModalOpen = false;
     },
 
+    async loadAgentLocalSessions() {
+      this.agentLocalSessionsLoading = true;
+      try {
+        const res = await fetch('/api/agent/sessions');
+        if (!res.ok) return;
+        const data = await res.json();
+        this.agentLocalSessions = Array.isArray(data.sessions) ? data.sessions : [];
+        this.agentAgyAvailable = Boolean(data.agyAvailable);
+        this.agentClaudeAvailable = Boolean(data.claudeAvailable);
+      } catch (err) {
+        console.error('Error discovering local agent sessions:', err);
+      } finally {
+        this.agentLocalSessionsLoading = false;
+      }
+    },
+
+    isLocalSessionConnected(sess) {
+      if (!sess || this.agentConfig.provider !== 'local') return false;
+      return this.agentConfig.sessionHarness === sess.harness && this.agentConfig.sessionId === sess.id;
+    },
+
+    async connectLocalSession(sess) {
+      if (!sess || !sess.id || !sess.harness) return;
+      this.agentError = '';
+      try {
+        const res = await fetch('/api/agent/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'local',
+            model: this.agentConfigForm.model,
+            baseUrl: this.agentConfigForm.baseUrl,
+            cliCommand: this.agentConfigForm.cliCommand,
+            sessionHarness: sess.harness,
+            sessionId: sess.id,
+            sessionTitle: sess.title || sess.id
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          this.agentError = data.error || 'Failed to connect to local session';
+          return;
+        }
+        this.applyAgentConfigResponse(data);
+        this.showToast(`Connected to ${sess.harness} · ${sess.title || sess.id.slice(0, 8)}`);
+      } catch (err) {
+        this.agentError = 'Failed to connect to local session';
+        console.error('Error connecting local session:', err);
+      }
+    },
+
+    formatSessionAge(ts) {
+      if (!ts) return '';
+      try {
+        const d = new Date(ts);
+        if (isNaN(d.getTime()) || d.getFullYear() < 2000) return '';
+        const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+        if (diffSec < 60) return 'just now';
+        const diffMin = Math.floor(diffSec / 60);
+        if (diffMin < 60) return `${diffMin}m ago`;
+        const diffHr = Math.floor(diffMin / 60);
+        if (diffHr < 24) return `${diffHr}h ago`;
+        const diffDays = Math.floor(diffHr / 24);
+        return `${diffDays}d ago`;
+      } catch {
+        return '';
+      }
+    },
+
+    applyAgentConfigResponse(cfg) {
+      this.agentConfig = {
+        provider: cfg.provider || 'anthropic',
+        model: cfg.model || '',
+        baseUrl: cfg.baseUrl || '',
+        cliCommand: cfg.cliCommand || 'claude -p',
+        hasApiKey: Boolean(cfg.hasApiKey),
+        envKeySet: Boolean(cfg.envKeySet),
+        sessionHarness: cfg.sessionHarness || '',
+        sessionId: cfg.sessionId || '',
+        sessionTitle: cfg.sessionTitle || ''
+      };
+      this.agentConfigForm = {
+        provider: this.agentConfig.provider,
+        model: this.agentConfig.model,
+        baseUrl: this.agentConfig.baseUrl,
+        cliCommand: this.agentConfig.cliCommand,
+        apiKey: '',
+        sessionHarness: this.agentConfig.sessionHarness,
+        sessionId: this.agentConfig.sessionId,
+        sessionTitle: this.agentConfig.sessionTitle
+      };
+    },
+
     async loadAgentConfig() {
       try {
         const res = await fetch('/api/agent/config');
         if (!res.ok) return;
         const cfg = await res.json();
-        this.agentConfig = {
-          provider: cfg.provider || 'anthropic',
-          model: cfg.model || '',
-          baseUrl: cfg.baseUrl || '',
-          cliCommand: cfg.cliCommand || 'claude -p',
-          hasApiKey: Boolean(cfg.hasApiKey),
-          envKeySet: Boolean(cfg.envKeySet)
-        };
-        this.agentConfigForm = {
-          provider: this.agentConfig.provider,
-          model: this.agentConfig.model,
-          baseUrl: this.agentConfig.baseUrl,
-          cliCommand: this.agentConfig.cliCommand,
-          apiKey: ''
-        };
+        this.applyAgentConfigResponse(cfg);
       } catch (err) {
         console.error('Error loading agent config:', err);
       }
@@ -3129,7 +3230,10 @@ function reviewApp() {
             model: this.agentConfigForm.model,
             baseUrl: this.agentConfigForm.baseUrl,
             cliCommand: this.agentConfigForm.cliCommand,
-            apiKey: this.agentConfigForm.apiKey
+            apiKey: this.agentConfigForm.apiKey,
+            sessionHarness: this.agentConfigForm.sessionHarness,
+            sessionId: this.agentConfigForm.sessionId,
+            sessionTitle: this.agentConfigForm.sessionTitle
           })
         });
         const data = await res.json();
@@ -3137,21 +3241,7 @@ function reviewApp() {
           this.agentError = data.error || 'Failed to save agent settings';
           return;
         }
-        this.agentConfig = {
-          provider: data.provider || 'anthropic',
-          model: data.model || '',
-          baseUrl: data.baseUrl || '',
-          cliCommand: data.cliCommand || 'claude -p',
-          hasApiKey: Boolean(data.hasApiKey),
-          envKeySet: Boolean(data.envKeySet)
-        };
-        this.agentConfigForm = {
-          provider: this.agentConfig.provider,
-          model: this.agentConfig.model,
-          baseUrl: this.agentConfig.baseUrl,
-          cliCommand: this.agentConfig.cliCommand,
-          apiKey: ''
-        };
+        this.applyAgentConfigResponse(data);
         this.agentSettingsOpen = false;
         this.showToast('Agent settings saved');
       } catch (err) {
@@ -3204,13 +3294,18 @@ function reviewApp() {
       this.scrollAgentMessagesToBottom();
 
       try {
+        const payload = {
+          message,
+          includeComments
+        };
+        if (this.agentConfig.provider === 'local' && this.agentConfig.sessionHarness && this.agentConfig.sessionId) {
+          payload.sessionHarness = this.agentConfig.sessionHarness;
+          payload.sessionId = this.agentConfig.sessionId;
+        }
         const res = await fetch('/api/agent/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message,
-            includeComments
-          })
+          body: JSON.stringify(payload)
         });
         const data = await res.json();
         if (!res.ok) {

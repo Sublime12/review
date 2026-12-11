@@ -31,29 +31,38 @@ const (
 )
 
 type AgentConfig struct {
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	BaseURL    string `json:"baseUrl"`
-	CLICommand string `json:"cliCommand"`
-	APIKey     string `json:"apiKey,omitempty"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	BaseURL        string `json:"baseUrl"`
+	CLICommand     string `json:"cliCommand"`
+	APIKey         string `json:"apiKey,omitempty"`
+	SessionHarness string `json:"sessionHarness,omitempty"`
+	SessionID      string `json:"sessionId,omitempty"`
+	SessionTitle   string `json:"sessionTitle,omitempty"`
 }
 
 type AgentConfigResponse struct {
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	BaseURL    string `json:"baseUrl"`
-	CLICommand string `json:"cliCommand"`
-	HasAPIKey  bool   `json:"hasApiKey"`
-	EnvKeySet  bool   `json:"envKeySet"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	BaseURL        string `json:"baseUrl"`
+	CLICommand     string `json:"cliCommand"`
+	HasAPIKey      bool   `json:"hasApiKey"`
+	EnvKeySet      bool   `json:"envKeySet"`
+	SessionHarness string `json:"sessionHarness"`
+	SessionID      string `json:"sessionId"`
+	SessionTitle   string `json:"sessionTitle"`
 }
 
 type AgentConfigUpdate struct {
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
-	BaseURL     string `json:"baseUrl"`
-	CLICommand  string `json:"cliCommand"`
-	APIKey      string `json:"apiKey"`
-	ClearAPIKey bool   `json:"clearApiKey"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	BaseURL        string `json:"baseUrl"`
+	CLICommand     string `json:"cliCommand"`
+	APIKey         string `json:"apiKey"`
+	ClearAPIKey    bool   `json:"clearApiKey"`
+	SessionHarness string `json:"sessionHarness"`
+	SessionID      string `json:"sessionId"`
+	SessionTitle   string `json:"sessionTitle"`
 }
 
 type AgentMessage struct {
@@ -72,11 +81,12 @@ func (e *agentConfigError) Error() string {
 }
 
 type AgentManager struct {
-	mu         sync.RWMutex
-	repoRoot   string
-	messages   []AgentMessage
-	httpClient *http.Client
-	cliTimeout time.Duration
+	mu           sync.RWMutex
+	repoRoot     string
+	messages     []AgentMessage
+	httpClient   *http.Client
+	cliTimeout   time.Duration
+	localTimeout time.Duration
 }
 
 func NewAgentManager(repoRoot string) *AgentManager {
@@ -86,7 +96,8 @@ func NewAgentManager(repoRoot string) *AgentManager {
 		httpClient: &http.Client{
 			Timeout: defaultAgentTimeout,
 		},
-		cliTimeout: defaultAgentTimeout,
+		cliTimeout:   defaultAgentTimeout,
+		localTimeout: defaultLocalSessionTimeout,
 	}
 }
 
@@ -114,7 +125,7 @@ func AgentConfigFilePath() (string, error) {
 func normalizeAgentConfig(cfg *AgentConfig) {
 	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
 	switch cfg.Provider {
-	case ProviderAnthropic, ProviderOpenAI, ProviderCLI:
+	case ProviderAnthropic, ProviderOpenAI, ProviderCLI, ProviderLocal:
 	default:
 		cfg.Provider = ProviderAnthropic
 	}
@@ -123,6 +134,12 @@ func normalizeAgentConfig(cfg *AgentConfig) {
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	cfg.CLICommand = strings.TrimSpace(cfg.CLICommand)
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
+	cfg.SessionHarness = strings.ToLower(strings.TrimSpace(cfg.SessionHarness))
+	if cfg.SessionHarness != HarnessAgy && cfg.SessionHarness != HarnessClaude {
+		cfg.SessionHarness = ""
+	}
+	cfg.SessionID = strings.TrimSpace(cfg.SessionID)
+	cfg.SessionTitle = strings.TrimSpace(cfg.SessionTitle)
 
 	switch cfg.Provider {
 	case ProviderAnthropic:
@@ -164,11 +181,19 @@ func (m *AgentManager) LoadConfig() AgentConfig {
 func (m *AgentManager) SaveConfig(update AgentConfigUpdate) (AgentConfigResponse, error) {
 	existing := m.LoadConfig()
 	cfg := AgentConfig{
-		Provider:   update.Provider,
-		Model:      update.Model,
-		BaseURL:    update.BaseURL,
-		CLICommand: update.CLICommand,
-		APIKey:     existing.APIKey,
+		Provider:       update.Provider,
+		Model:          update.Model,
+		BaseURL:        update.BaseURL,
+		CLICommand:     update.CLICommand,
+		APIKey:         existing.APIKey,
+		SessionHarness: existing.SessionHarness,
+		SessionID:      existing.SessionID,
+		SessionTitle:   existing.SessionTitle,
+	}
+	if strings.ToLower(strings.TrimSpace(update.Provider)) == ProviderLocal || update.SessionID != "" || update.SessionHarness != "" {
+		cfg.SessionHarness = update.SessionHarness
+		cfg.SessionID = update.SessionID
+		cfg.SessionTitle = update.SessionTitle
 	}
 	if update.ClearAPIKey {
 		cfg.APIKey = ""
@@ -200,12 +225,15 @@ func (m *AgentManager) SaveConfig(update AgentConfigUpdate) (AgentConfigResponse
 func (m *AgentManager) PublicConfig(cfg AgentConfig) AgentConfigResponse {
 	envKey := envAPIKeyForProvider(cfg.Provider)
 	return AgentConfigResponse{
-		Provider:   cfg.Provider,
-		Model:      cfg.Model,
-		BaseURL:    cfg.BaseURL,
-		CLICommand: cfg.CLICommand,
-		HasAPIKey:  cfg.APIKey != "" || envKey != "",
-		EnvKeySet:  envKey != "",
+		Provider:       cfg.Provider,
+		Model:          cfg.Model,
+		BaseURL:        cfg.BaseURL,
+		CLICommand:     cfg.CLICommand,
+		HasAPIKey:      cfg.APIKey != "" || envKey != "",
+		EnvKeySet:      envKey != "",
+		SessionHarness: cfg.SessionHarness,
+		SessionID:      cfg.SessionID,
+		SessionTitle:   cfg.SessionTitle,
 	}
 }
 
@@ -242,6 +270,10 @@ func (m *AgentManager) ClearMessages() {
 }
 
 func (m *AgentManager) Send(ctx context.Context, userContent string) (string, []AgentMessage, error) {
+	return m.SendWithSession(ctx, userContent, "", "")
+}
+
+func (m *AgentManager) SendWithSession(ctx context.Context, userContent, sessionHarness, sessionID string) (string, []AgentMessage, error) {
 	cfg := m.LoadConfig()
 
 	m.mu.RLock()
@@ -258,16 +290,23 @@ func (m *AgentManager) Send(ctx context.Context, userContent string) (string, []
 	}
 	convo := append(history, userMsg)
 
+	overrideHarness := strings.ToLower(strings.TrimSpace(sessionHarness))
+	overrideID := strings.TrimSpace(sessionID)
+
 	var (
 		reply string
 		err   error
 	)
-	switch cfg.Provider {
-	case ProviderAnthropic:
+	switch {
+	case overrideHarness != "" && overrideID != "":
+		reply, err = m.callLocalSession(ctx, overrideHarness, overrideID, userContent)
+	case cfg.Provider == ProviderLocal:
+		reply, err = m.callLocalSession(ctx, cfg.SessionHarness, cfg.SessionID, userContent)
+	case cfg.Provider == ProviderAnthropic:
 		reply, err = m.callAnthropic(ctx, cfg, convo)
-	case ProviderOpenAI:
+	case cfg.Provider == ProviderOpenAI:
 		reply, err = m.callOpenAI(ctx, cfg, convo)
-	case ProviderCLI:
+	case cfg.Provider == ProviderCLI:
 		reply, err = m.callCLI(ctx, cfg, convo)
 	default:
 		return "", nil, &agentConfigError{msg: fmt.Sprintf("unsupported agent provider: %s", cfg.Provider)}
@@ -649,6 +688,8 @@ func (s *Server) handleAgentSend(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Message         string `json:"message"`
 		IncludeComments bool   `json:"includeComments"`
+		SessionHarness  string `json:"sessionHarness"`
+		SessionID       string `json:"sessionId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
@@ -675,7 +716,7 @@ func (s *Server) handleAgentSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply, messages, err := s.agent.Send(r.Context(), fullPrompt)
+	reply, messages, err := s.agent.SendWithSession(r.Context(), fullPrompt, req.SessionHarness, req.SessionID)
 	if err != nil {
 		status := http.StatusBadGateway
 		var cfgErr *agentConfigError

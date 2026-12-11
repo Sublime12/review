@@ -2087,6 +2087,172 @@ tr.has-stacked-expanders > td.d2h-info,
   border-radius: 3px;
 }
 
+.agent-selected-session-summary {
+  font-size: 0.8rem;
+  color: var(--gh-text);
+  background-color: var(--gh-surface);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
+.agent-sessions-bar {
+  padding: 8px 16px;
+  background-color: var(--gh-bg);
+  border-bottom: 1px solid var(--gh-border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.agent-sessions-bar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.agent-sessions-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--gh-text-muted);
+}
+
+.agent-sessions-count {
+  background-color: var(--gh-surface-overlay);
+  border: 1px solid var(--gh-border);
+  color: var(--gh-text);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.agent-sessions-empty {
+  font-size: 0.76rem;
+  color: var(--gh-text-muted);
+}
+
+.agent-sessions-empty code {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  background-color: var(--gh-surface-overlay);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.agent-sessions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.agent-session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--gh-border);
+  background-color: var(--gh-surface);
+  color: var(--gh-text);
+  font-size: 0.76rem;
+  cursor: pointer;
+  max-width: 100%;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.agent-session-chip:hover {
+  border-color: var(--gh-link);
+  background-color: var(--gh-surface-overlay);
+}
+
+.agent-session-chip.active {
+  border-color: var(--gh-link);
+  background-color: rgba(56, 139, 253, 0.16);
+}
+
+.agent-session-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background-color: var(--gh-text-muted);
+}
+
+.agent-session-status-dot.status-running {
+  background-color: #3fb950;
+}
+
+.agent-session-status-dot.status-idle {
+  background-color: #58a6ff;
+}
+
+.agent-session-status-dot.status-recent {
+  background-color: var(--gh-text-muted);
+}
+
+.agent-session-harness {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: lowercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--gh-border);
+  background-color: var(--gh-surface-overlay);
+  color: var(--gh-text);
+  flex-shrink: 0;
+}
+
+.agent-session-harness.harness-agy {
+  border-color: rgba(163, 113, 247, 0.45);
+  background-color: rgba(163, 113, 247, 0.15);
+  color: #d2a8ff;
+}
+
+.agent-session-harness.harness-claude {
+  border-color: rgba(210, 153, 34, 0.45);
+  background-color: rgba(210, 153, 34, 0.15);
+  color: #e3b341;
+}
+
+.agent-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.agent-session-tag {
+  font-size: 0.66rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.agent-session-tag-repo {
+  background-color: rgba(63, 185, 80, 0.16);
+  color: var(--gh-green-text);
+  border: 1px solid rgba(63, 185, 80, 0.35);
+}
+
+.agent-session-tag-current {
+  background-color: rgba(56, 139, 253, 0.18);
+  color: var(--gh-link);
+  border: 1px solid rgba(56, 139, 253, 0.4);
+}
+
+.agent-session-age {
+  font-size: 0.68rem;
+  color: var(--gh-text-muted);
+  flex-shrink: 0;
+}
+
 .agent-error-banner {
   display: flex;
   align-items: center;
