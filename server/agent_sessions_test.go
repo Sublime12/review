@@ -15,10 +15,21 @@ import (
 func writeMockSessionCLI(t *testing.T, dir, name string) string {
 	t.Helper()
 	scriptPath := filepath.Join(dir, name)
-	script := `#!/bin/sh
+	var script string
+	if name == HarnessAgy {
+		script = `#!/bin/sh
+if [ "$1" != "--resume" ] || [ -z "$2" ] || [ "$3" != "-p" ] || [ "$#" -lt 4 ]; then
+  echo "flag needs an argument: -p" >&2
+  exit 2
+fi
+printf "MOCK[agy] RESUME:%s|PWD:%s|PROMPT:%s" "$2" "$PWD" "$4"
+`
+	} else {
+		script = `#!/bin/sh
 prompt=$(cat)
 printf "MOCK[%s] ARGS:%s|PWD:%s|PROMPT:%s" "` + name + `" "$*" "$PWD" "$prompt"
 `
+	}
 	if err := os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
 		t.Fatalf("write mock CLI %s: %v", name, err)
 	}
@@ -81,6 +92,22 @@ func TestDiscoverAgySessionsFromLS(t *testing.T) {
 					"state": map[string]interface{}{
 						"runState":   "RUN_STATE_IDLE",
 						"updateTime": "2026-12-10T12:05:00Z",
+					},
+				},
+				{
+					"id": "44444444-4444-4444-4444-444444444444",
+					"metadata": map[string]interface{}{
+						"createTime":           "2026-12-10T12:01:00Z",
+						"projectId":            "proj-current",
+						"parentConversationId": "22222222-2222-2222-2222-222222222222",
+					},
+					"annotations": map[string]interface{}{
+						"title":    "(untitled)",
+						"archived": false,
+					},
+					"state": map[string]interface{}{
+						"runState":   "RUN_STATE_RUNNING",
+						"updateTime": "2026-12-10T12:06:00Z",
 					},
 				},
 			},
@@ -278,11 +305,11 @@ func TestForwardMessageToLocalAgyAndClaudeSessions(t *testing.T) {
 	if !strings.Contains(agyResp.Reply, "MOCK[agy]") {
 		t.Errorf("expected mock agy reply, got %q", agyResp.Reply)
 	}
-	if !strings.Contains(agyResp.Reply, "ARGS:--resume aaaa-1111-agy -p|") {
-		t.Errorf("expected --resume aaaa-1111-agy -p args, got %q", agyResp.Reply)
+	if !strings.Contains(agyResp.Reply, "RESUME:aaaa-1111-agy|") {
+		t.Errorf("expected --resume aaaa-1111-agy -p <prompt> args, got %q", agyResp.Reply)
 	}
 	if !strings.Contains(agyResp.Reply, "Check session timeout handling") || !strings.Contains(agyResp.Reply, "Explain this diff") {
-		t.Errorf("expected stdin prompt to contain review comment and user message, got %q", agyResp.Reply)
+		t.Errorf("expected -p prompt argument to contain review comment and user message, got %q", agyResp.Reply)
 	}
 
 	wantDir, _ := filepath.EvalSymlinks(srv.repoRoot)
@@ -317,6 +344,95 @@ func TestForwardMessageToLocalAgyAndClaudeSessions(t *testing.T) {
 	handler.ServeHTTP(rr, req)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for flag-like sessionId, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestDiscoverAgySessionsFromCLITable(t *testing.T) {
+	_, handler, _ := newAgentTestServer(t)
+
+	binDir := t.TempDir()
+	mockAgy := filepath.Join(binDir, "agy")
+	script := `#!/bin/sh
+if [ "$1" != "conversations" ] || [ "$2" != "list" ] || [ "$3" != "--sort" ] || [ "$4" != "age" ] || [ "$5" != "--limit" ] || [ "$6" != "0" ]; then
+  echo "unexpected args: $*" >&2
+  exit 2
+fi
+cat <<'EOF'
+Saved conversations: 7 (total 118.6 MB)
+
+ID                                    SIZE     MODIFIED          STATUS  TITLE
+b4394c07-c546-47de-bc61-1a1b160f55a8  1.1 MB   2026-11-18 18:35  idle    Debugging Code Error
+9570993d-a900-4e56-a722-5f5988b3d159  1.9 MB   2026-12-10 21:06  idle    (untitled)
+aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee  512 KB   2026-12-10 21:10  idle    (UNTITLED)
+11111111-2222-3333-4444-555555555555  3.2 MB   2026-12-10 21:15  idle    Refactor Diff Parser
+22222222-3333-4444-5555-666666666666  4.0 MB   2026-12-10 21:20  active  (untitled)
+33333333-4444-5555-6666-777777777777  2.5 MB   2026-12-10 20:00  idle    (untitled)
+d0be0342-b3b0-49b7-a9b6-eae3e87755fa  27.4 MB  2026-12-10 22:26  active  GitHub Issue Review And Implementation
+EOF
+`
+	if err := os.WriteFile(mockAgy, []byte(script), 0755); err != nil {
+		t.Fatalf("write mock agy CLI: %v", err)
+	}
+
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "33333333-4444-5555-6666-777777777777")
+	t.Setenv("REVIEW_AGY_BIN", mockAgy)
+	t.Setenv("REVIEW_AGY_DIR", t.TempDir())
+	t.Setenv("REVIEW_CLAUDE_PROJECTS_DIR", t.TempDir())
+
+	req := httptest.NewRequest(http.MethodGet, "/api/agent/sessions", nil)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp LocalAgentSessionsResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode sessions response: %v", err)
+	}
+
+	if len(resp.Sessions) != 5 {
+		t.Fatalf("expected 5 sessions (2 idle untitled filtered out), got %d: %+v", len(resp.Sessions), resp.Sessions)
+	}
+
+	wantTime := func(s string) time.Time {
+		t.Helper()
+		parsed, err := time.ParseInLocation("2006-01-02 15:04", s, time.Local)
+		if err != nil {
+			t.Fatalf("parse wantTime %q: %v", s, err)
+		}
+		return parsed.UTC()
+	}
+
+	// Expected sort order:
+	// 0: isCurrent (33333333..., idle, (untitled) kept because isCurrent)
+	// 1: running newest (d0be0342..., active -> running, 2026-12-10 22:26)
+	// 2: running older (22222222..., active -> running, (untitled) kept because running, 2026-12-10 21:20)
+	// 3: idle newest (11111111..., idle, 2026-12-10 21:15)
+	// 4: idle older (b4394c07..., idle, 2026-11-18 18:35)
+	checks := []struct {
+		id        string
+		title     string
+		status    string
+		isCurrent bool
+		updatedAt time.Time
+	}{
+		{"33333333-4444-5555-6666-777777777777", "(untitled)", "idle", true, wantTime("2026-12-10 20:00")},
+		{"d0be0342-b3b0-49b7-a9b6-eae3e87755fa", "GitHub Issue Review And Implementation", "running", false, wantTime("2026-12-10 22:26")},
+		{"22222222-3333-4444-5555-666666666666", "(untitled)", "running", false, wantTime("2026-12-10 21:20")},
+		{"11111111-2222-3333-4444-555555555555", "Refactor Diff Parser", "idle", false, wantTime("2026-12-10 21:15")},
+		{"b4394c07-c546-47de-bc61-1a1b160f55a8", "Debugging Code Error", "idle", false, wantTime("2026-11-18 18:35")},
+	}
+
+	for i, want := range checks {
+		got := resp.Sessions[i]
+		if got.ID != want.id || got.Title != want.title || got.Status != want.status || got.IsCurrent != want.isCurrent || !got.UpdatedAt.Equal(want.updatedAt) {
+			t.Errorf("session[%d] mismatch:\n  got:  id=%q title=%q status=%q isCurrent=%v updatedAt=%v\n  want: id=%q title=%q status=%q isCurrent=%v updatedAt=%v",
+				i, got.ID, got.Title, got.Status, got.IsCurrent, got.UpdatedAt,
+				want.id, want.title, want.status, want.isCurrent, want.updatedAt)
+		}
 	}
 }
 

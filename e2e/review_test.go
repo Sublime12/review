@@ -3375,7 +3375,12 @@ func TestAgentConnectedLocalSessionsE2E(t *testing.T) {
 	binDir := t.TempDir()
 	writeMockBin := func(name string) string {
 		p := filepath.Join(binDir, name)
-		script := fmt.Sprintf("#!/bin/sh\nprompt=$(cat)\nprintf \"Forwarded to %s (%%s): %%s\" \"$*\" \"$prompt\"\n", name)
+		var script string
+		if name == "agy" {
+			script = "#!/bin/sh\nif [ \"$1\" != \"--resume\" ] || [ -z \"$2\" ] || [ \"$3\" != \"-p\" ] || [ \"$#\" -lt 4 ]; then\n  echo \"flag needs an argument: -p\" >&2\n  exit 2\nfi\nprintf \"Forwarded to agy (--resume %s -p): %s\" \"$2\" \"$4\"\n"
+		} else {
+			script = fmt.Sprintf("#!/bin/sh\nprompt=$(cat)\nprintf \"Forwarded to %s (%%s): %%s\" \"$*\" \"$prompt\"\n", name)
+		}
 		if err := os.WriteFile(p, []byte(script), 0755); err != nil {
 			t.Fatalf("write mock %s bin: %v", name, err)
 		}

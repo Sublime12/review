@@ -30,7 +30,10 @@ const (
 	maxClaudeReadLines         = 200
 )
 
-var uuidPattern = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+var (
+	uuidPattern      = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	agyCLIRowPattern = regexp.MustCompile(`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+.+?\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)(?:\s+(.*))?$`)
+)
 
 type LocalAgentSession struct {
 	ID          string    `json:"id"`
@@ -168,8 +171,9 @@ func discoverAgyFromLS(ctx context.Context, currentConvID, currentProjectID stri
 		Conversations []struct {
 			ID       string `json:"id"`
 			Metadata struct {
-				CreateTime string `json:"createTime"`
-				ProjectID  string `json:"projectId"`
+				CreateTime           string `json:"createTime"`
+				ProjectID            string `json:"projectId"`
+				ParentConversationID string `json:"parentConversationId"`
 			} `json:"metadata"`
 			Annotations struct {
 				Title    string `json:"title"`
@@ -189,7 +193,7 @@ func discoverAgyFromLS(ctx context.Context, currentConvID, currentProjectID stri
 	out := make([]LocalAgentSession, 0, len(parsed.Conversations))
 	for _, conv := range parsed.Conversations {
 		id := strings.TrimSpace(conv.ID)
-		if id == "" || conv.Annotations.Archived {
+		if id == "" || conv.Annotations.Archived || strings.TrimSpace(conv.Metadata.ParentConversationID) != "" {
 			continue
 		}
 		title := strings.TrimSpace(conv.Annotations.Title)
@@ -230,7 +234,7 @@ func discoverAgyFromCLI(ctx context.Context, agyBin, currentConvID string) []Loc
 	runCtx, cancel := context.WithTimeout(ctx, agyCLITimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, agyBin, "conversations", "list", "--sort", "age", "--limit", "20")
+	cmd := exec.CommandContext(runCtx, agyBin, "conversations", "list", "--sort", "age", "--limit", "0")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
@@ -253,21 +257,57 @@ func discoverAgyFromCLI(ctx context.Context, agyBin, currentConvID string) []Loc
 	out := make([]LocalAgentSession, 0, len(lines))
 	now := time.Now().UTC()
 	for i, line := range lines {
-		id := uuidPattern.FindString(line)
-		if id == "" {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
 			continue
 		}
-		rest := strings.TrimSpace(strings.Replace(line, id, "", 1))
-		rest = strings.Trim(rest, " \t|-:")
-		title := rest
+
+		var (
+			id        string
+			title     string
+			status    string
+			updatedAt time.Time
+		)
+
+		if m := agyCLIRowPattern.FindStringSubmatch(trimmed); m != nil {
+			id = m[1]
+			modifiedStr := strings.Join(strings.Fields(m[2]), " ")
+			if parsedTime, err := time.ParseInLocation("2006-01-02 15:04", modifiedStr, time.Local); err == nil {
+				updatedAt = parsedTime.UTC()
+			}
+			switch strings.ToLower(strings.TrimSpace(m[3])) {
+			case "active", "running":
+				status = "running"
+			case "idle":
+				status = "idle"
+			default:
+				status = "recent"
+			}
+			title = strings.TrimSpace(m[4])
+		} else {
+			id = uuidPattern.FindString(trimmed)
+			if id == "" {
+				continue
+			}
+			rest := strings.TrimSpace(strings.Replace(trimmed, id, "", 1))
+			title = strings.Trim(rest, " \t|-:")
+			status = "recent"
+		}
+
+		isCurrent := currentConvID != "" && id == currentConvID
+		if strings.EqualFold(title, "(untitled)") && status != "running" && !isCurrent {
+			continue
+		}
 		if title == "" {
 			title = "Antigravity " + shortSessionID(id)
 		}
-		isCurrent := currentConvID != "" && id == currentConvID
-		status := "recent"
-		if isCurrent {
+		if status == "recent" && isCurrent {
 			status = "idle"
 		}
+		if updatedAt.IsZero() {
+			updatedAt = now.Add(-time.Duration(i) * time.Second)
+		}
+
 		out = append(out, LocalAgentSession{
 			ID:          id,
 			Harness:     HarnessAgy,
@@ -275,7 +315,7 @@ func discoverAgyFromCLI(ctx context.Context, agyBin, currentConvID string) []Loc
 			Status:      status,
 			MatchesRepo: isCurrent,
 			IsCurrent:   isCurrent,
-			UpdatedAt:   now.Add(-time.Duration(i) * time.Second),
+			UpdatedAt:   updatedAt,
 		})
 	}
 	return out
@@ -771,11 +811,16 @@ func (m *AgentManager) callLocalSession(ctx context.Context, harness, sessionID,
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, bin, "--resume", sessionID, "-p")
+	var cmd *exec.Cmd
+	if harness == HarnessAgy {
+		cmd = exec.CommandContext(runCtx, bin, "--resume", sessionID, "-p", prompt)
+	} else {
+		cmd = exec.CommandContext(runCtx, bin, "--resume", sessionID, "-p")
+		cmd.Stdin = strings.NewReader(prompt)
+	}
 	if m.repoRoot != "" {
 		cmd.Dir = m.repoRoot
 	}
-	cmd.Stdin = strings.NewReader(prompt)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
