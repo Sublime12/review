@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sublime12/local_code_review/git"
 )
 
 const (
@@ -730,5 +732,118 @@ func (s *Server) handleAgentSend(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"reply":    reply,
 		"messages": messages,
+	})
+}
+
+func (m *AgentManager) ProviderLabel(cfg AgentConfig, overrideHarness, overrideID string) string {
+	harness := strings.ToLower(strings.TrimSpace(overrideHarness))
+	sessID := strings.TrimSpace(overrideID)
+	if harness != "" && sessID != "" {
+		return fmt.Sprintf("%s · %s", harness, shortSessionID(sessID))
+	}
+	switch cfg.Provider {
+	case ProviderLocal:
+		if cfg.SessionID != "" {
+			h := cfg.SessionHarness
+			if h == "" {
+				h = "session"
+			}
+			label := cfg.SessionTitle
+			if label == "" {
+				label = shortSessionID(cfg.SessionID)
+			}
+			return fmt.Sprintf("%s · %s", h, label)
+		}
+		return "Connected Session"
+	case ProviderCLI:
+		return fmt.Sprintf("CLI · %s", cfg.CLICommand)
+	case ProviderOpenAI:
+		return fmt.Sprintf("OpenAI · %s", cfg.Model)
+	default:
+		return fmt.Sprintf("Anthropic · %s", cfg.Model)
+	}
+}
+
+func formatInlineAskPrompt(filePath string, line int, snippet []git.CodeLine, question string) string {
+	var sb strings.Builder
+	filePath = strings.TrimSpace(filePath)
+	if filePath != "" && line > 0 {
+		fmt.Fprintf(&sb, "Question about `%s` (line %d):\n\n", filePath, line)
+		if len(snippet) > 0 {
+			sb.WriteString("```\n")
+			for _, cl := range snippet {
+				marker := " "
+				if cl.IsTarget {
+					marker = ">"
+				}
+				fmt.Fprintf(&sb, "%s %4d | %s\n", marker, cl.LineNumber, cl.Content)
+			}
+			sb.WriteString("```\n\n")
+		}
+	} else if filePath != "" {
+		fmt.Fprintf(&sb, "Question about `%s`:\n\n", filePath)
+	}
+	sb.WriteString(question)
+	return sb.String()
+}
+
+func (s *Server) handleAgentAsk(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Question       string `json:"question"`
+		FilePath       string `json:"filePath"`
+		Line           int    `json:"line"`
+		SessionHarness string `json:"sessionHarness"`
+		SessionID      string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+
+	question := strings.TrimSpace(req.Question)
+	if question == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "question is required"})
+		return
+	}
+	if req.Line < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "line must be >= 0"})
+		return
+	}
+
+	filePath := strings.TrimSpace(req.FilePath)
+	var snippet []git.CodeLine
+	if filePath != "" && req.Line > 0 {
+		snippet, _ = git.GetLineContext(s.repoRoot, filePath, req.Line, 5)
+	}
+
+	fullPrompt := formatInlineAskPrompt(filePath, req.Line, snippet, question)
+	cfg := s.agent.LoadConfig()
+
+	reply, messages, err := s.agent.SendWithSession(r.Context(), fullPrompt, req.SessionHarness, req.SessionID)
+	if err != nil {
+		status := http.StatusBadGateway
+		var cfgErr *agentConfigError
+		if errors.As(err, &cfgErr) {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+
+	now := time.Now().UTC()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"id":        fmt.Sprintf("qa-%d", now.UnixNano()),
+		"filePath":  filePath,
+		"line":      req.Line,
+		"question":  question,
+		"answer":    reply,
+		"provider":  s.agent.ProviderLabel(cfg, req.SessionHarness, req.SessionID),
+		"timestamp": now,
+		"messages":  messages,
 	})
 }

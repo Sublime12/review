@@ -17,6 +17,7 @@ function reviewApp() {
     diffText: '',
     diffError: '',
     comments: [],
+    inlineQuestions: [],
     loading: true,
     empty: false,
     toastMessage: '',
@@ -288,6 +289,7 @@ function reviewApp() {
       await this.loadStatus();
       await this.loadSessions(true);
       await this.loadComments();
+      this.loadAgentConfig();
       this.loadLspStatus();
       if (this.loadRequestId === 0) {
         await this.loadDiff();
@@ -578,13 +580,16 @@ function reviewApp() {
         'rendered-comment-row',
         'inline-comment-spacer-row',
         'composer-spacer-row',
-        'rendered-comment-spacer-row'
+        'rendered-comment-spacer-row',
+        'inline-agent-qa-row',
+        'inline-agent-qa-spacer-row'
       ];
       const hasSkipClass = (row) => skipClasses.some(cls => row.classList.contains(cls));
       const isCommentSpacer = (row) =>
         row.classList.contains('composer-spacer-row') ||
         row.classList.contains('rendered-comment-spacer-row') ||
-        row.classList.contains('inline-comment-spacer-row');
+        row.classList.contains('inline-comment-spacer-row') ||
+        row.classList.contains('inline-agent-qa-spacer-row');
 
       containers.forEach(container => {
         if (container.classList.contains('d2h-d-none') || container.closest('.filter-hidden') || container.offsetParent === null) {
@@ -2302,7 +2307,7 @@ function reviewApp() {
               lineEl.classList.contains('d2h-code-side-emptyplaceholder')) {
             return;
           }
-          lineEl.title = "Click to add a review comment";
+          lineEl.title = "Click to add a review comment or ask agent";
           lineEl.style.cursor = "pointer";
           lineEl.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -2318,17 +2323,21 @@ function reviewApp() {
       });
     },
 
-    buildCommentComposerBox(titleHtml, placeholder, onSave, onCancel) {
+    buildCommentComposerBox(titleHtml, placeholder, onSave, onCancel, options = {}) {
+      const hasAsk = options && typeof options.onAsk === 'function';
+      const askTooltip = hasAsk ? `Ask ${this.agentProviderSummary}` : '';
+      const hintText = hasAsk ? 'Ctrl+Enter to comment · Shift+Enter to ask' : 'Press Ctrl+Enter to save';
       const box = document.createElement('div');
       box.className = 'inline-comment-box';
       box.innerHTML = `
         <div class="comment-box-header">
           <span>${titleHtml}</span>
-          <span style="font-size: 0.75rem;">Press Ctrl+Enter to save</span>
+          <span class="comment-box-hint">${escapeHtml(hintText)}</span>
         </div>
         <textarea class="comment-textarea" placeholder="${escapeHtml(placeholder)}"></textarea>
         <div class="comment-actions">
           <button type="button" class="btn btn-secondary btn-cancel">Cancel</button>
+          ${hasAsk ? `<button type="button" class="btn btn-agent-ask btn-ask-agent" title="${escapeHtml(askTooltip)}">Ask Agent</button>` : ''}
           <button type="button" class="btn btn-primary btn-save">Add Comment</button>
         </div>
       `;
@@ -2336,6 +2345,7 @@ function reviewApp() {
       const textarea = box.querySelector('textarea');
       const saveBtn = box.querySelector('.btn-save');
       const cancelBtn = box.querySelector('.btn-cancel');
+      const askBtn = box.querySelector('.btn-ask-agent');
 
       const save = async () => {
         const text = textarea.value.trim();
@@ -2343,12 +2353,25 @@ function reviewApp() {
         await onSave(text);
       };
 
+      const ask = async () => {
+        if (!hasAsk) return;
+        const text = textarea.value.trim();
+        if (!text) return;
+        await options.onAsk(text);
+      };
+
       saveBtn.addEventListener('click', save);
       cancelBtn.addEventListener('click', onCancel);
+      if (askBtn) {
+        askBtn.addEventListener('click', ask);
+      }
       textarea.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
           save();
+        } else if (hasAsk && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Enter') {
+          e.preventDefault();
+          ask();
         } else if (e.key === 'Escape') {
           onCancel();
         }
@@ -2431,13 +2454,19 @@ function reviewApp() {
 
       const { box, textarea } = this.buildCommentComposerBox(
         `<strong>Add Comment</strong> on <code>${escapeHtml(filePath)}:${lineNumber}</code>`,
-        "Leave a review comment for the agent (e.g., 'You should handle errors here instead of ignoring them')...",
+        "Leave a review comment or ask the connected agent a question about this line...",
         async (text) => {
           await this.addComment(filePath, lineNumber, text);
           cleanup();
           this.renderExistingComments();
         },
-        cleanup
+        cleanup,
+        {
+          onAsk: async (question) => {
+            cleanup();
+            await this.askAgentInline(filePath, lineNumber, question);
+          }
+        }
       );
       td.appendChild(box);
 
@@ -3028,6 +3057,7 @@ function reviewApp() {
           }
         });
       });
+      this.renderInlineQuestions();
       this.scheduleSplitRowSync();
     },
 
@@ -3083,6 +3113,325 @@ function reviewApp() {
           commentRow.remove();
           await this.deleteComment(comment.id);
         });
+      }
+    },
+
+    async askAgentInline(filePath, lineNumber, question, existingThreadId = null) {
+      const trimmed = (question || '').trim();
+      if (!trimmed) return;
+
+      let thread = existingThreadId
+        ? this.inlineQuestions.find(t => t.id === existingThreadId)
+        : null;
+
+      const providerLabel = this.agentProviderSummary;
+      const exchange = {
+        id: 'qa-ex-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        question: trimmed,
+        answer: '',
+        error: '',
+        loading: true,
+        provider: providerLabel,
+        timestamp: new Date().toISOString()
+      };
+
+      if (thread) {
+        thread.followUpOpen = false;
+        thread.followUpDraft = '';
+        thread.exchanges.push(exchange);
+      } else {
+        thread = {
+          id: 'qa-thread-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          filePath,
+          line: lineNumber,
+          followUpOpen: false,
+          followUpDraft: '',
+          exchanges: [exchange]
+        };
+        this.inlineQuestions.push(thread);
+      }
+
+      this.renderInlineQuestions();
+
+      try {
+        const payload = {
+          question: trimmed,
+          filePath,
+          line: lineNumber
+        };
+        if (this.agentConfig.provider === 'local' && this.agentConfig.sessionHarness && this.agentConfig.sessionId) {
+          payload.sessionHarness = this.agentConfig.sessionHarness;
+          payload.sessionId = this.agentConfig.sessionId;
+        }
+        const res = await fetch('/api/agent/ask', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          exchange.loading = false;
+          exchange.error = data.error || 'Agent request failed';
+          this.renderInlineQuestions();
+          return;
+        }
+        exchange.loading = false;
+        exchange.answer = data.answer || '';
+        if (data.provider) exchange.provider = data.provider;
+        if (data.timestamp) exchange.timestamp = data.timestamp;
+        if (Array.isArray(data.messages)) {
+          this.agentMessages = data.messages;
+        }
+        this.renderInlineQuestions();
+      } catch (err) {
+        exchange.loading = false;
+        exchange.error = 'Failed to communicate with agent';
+        console.error('Error asking agent inline:', err);
+        this.renderInlineQuestions();
+      }
+    },
+
+    dismissInlineQuestion(threadId) {
+      this.inlineQuestions = this.inlineQuestions.filter(t => t.id !== threadId);
+      this.renderInlineQuestions();
+    },
+
+    renderInlineQuestions() {
+      document.querySelectorAll('.inline-agent-qa-row, .inline-agent-qa-spacer-row').forEach(el => el.remove());
+      if (!this.inlineQuestions || this.inlineQuestions.length === 0) {
+        this.scheduleSplitRowSync();
+        return;
+      }
+
+      const fileWrappers = document.querySelectorAll('.d2h-file-wrapper');
+      fileWrappers.forEach(fileEl => {
+        const fileNameEl = fileEl.querySelector('.d2h-file-name');
+        if (!fileNameEl) return;
+        const filePath = fileNameEl.textContent.trim();
+
+        const fileThreads = this.inlineQuestions.filter(t => t.filePath === filePath && t.line > 0);
+        fileThreads.forEach(thread => {
+          let targetRow = null;
+          const sideDiffs = fileEl.querySelectorAll('.d2h-file-side-diff');
+          if (sideDiffs.length >= 2) {
+            const rightPane = sideDiffs[1];
+            const leftPane = sideDiffs[0];
+            for (const pane of [rightPane, leftPane]) {
+              const lines = pane.querySelectorAll('.d2h-code-side-linenumber');
+              for (const el of lines) {
+                if (extractLineNumber(el) === thread.line) {
+                  targetRow = el.closest('tr');
+                  break;
+                }
+              }
+              if (targetRow) break;
+            }
+          } else {
+            const lines = fileEl.querySelectorAll('.d2h-code-linenumber');
+            for (const el of lines) {
+              if (extractLineNumber(el) === thread.line) {
+                targetRow = el.closest('tr');
+                break;
+              }
+            }
+          }
+
+          if (targetRow) {
+            this.insertInlineQuestionCard(targetRow, thread);
+          }
+        });
+      });
+      this.scheduleSplitRowSync();
+    },
+
+    insertInlineQuestionCard(rowElement, thread) {
+      let anchorRow = rowElement;
+      while (anchorRow.nextElementSibling &&
+        (anchorRow.nextElementSibling.classList.contains('rendered-comment-row') ||
+         anchorRow.nextElementSibling.classList.contains('inline-agent-qa-row'))) {
+        anchorRow = anchorRow.nextElementSibling;
+      }
+
+      const currentPane = rowElement.closest('.d2h-file-side-diff');
+      let spacerRow = null;
+      let ro = null;
+
+      if (currentPane) {
+        const panes = currentPane.parentElement.querySelectorAll('.d2h-file-side-diff');
+        const otherPane = panes[0] === currentPane ? panes[1] : panes[0];
+        if (otherPane) {
+          const currentTbody = rowElement.closest('tbody');
+          const anchorIndex = Array.from(currentTbody.children).indexOf(anchorRow);
+          const otherTbody = otherPane.querySelector('tbody');
+          if (otherTbody) {
+            const otherAnchor = otherTbody.children[anchorIndex];
+            if (otherAnchor) {
+              spacerRow = document.createElement('tr');
+              spacerRow.className = 'inline-comment-spacer-row inline-agent-qa-spacer-row';
+              spacerRow.innerHTML = `<td colspan="${otherAnchor.children.length || 2}" class="inline-comment-spacer"></td>`;
+              otherAnchor.parentNode.insertBefore(spacerRow, otherAnchor.nextSibling);
+            }
+          }
+        }
+      }
+
+      const qaRow = document.createElement('tr');
+      qaRow.className = 'inline-agent-qa-row';
+      qaRow.setAttribute('data-qa-thread-id', thread.id);
+      const colSpan = rowElement.children.length || 2;
+      const td = document.createElement('td');
+      td.setAttribute('colspan', String(colSpan));
+
+      const exchanges = thread.exchanges || [];
+      const latestExchange = exchanges[exchanges.length - 1] || {};
+      const providerLabel = latestExchange.provider || this.agentProviderSummary;
+      const latestAnswer = [...exchanges].reverse().find(e => e.answer && !e.loading)?.answer || '';
+      const isLoading = exchanges.some(e => e.loading);
+
+      const exchangesHtml = exchanges.map(ex => {
+        let replyHtml = '';
+        if (ex.loading) {
+          replyHtml = `
+            <div class="inline-agent-qa-loading">
+              <span class="inline-agent-qa-spinner" aria-hidden="true"></span>
+              <span>Asking ${escapeHtml(ex.provider || this.agentProviderSummary)}...</span>
+            </div>
+          `;
+        } else if (ex.error) {
+          replyHtml = `
+            <div class="inline-agent-qa-error">
+              <span class="inline-agent-qa-error-text">${escapeHtml(ex.error)}</span>
+              <button type="button" class="btn btn-secondary btn-xs btn-configure-agent">Configure Agent</button>
+            </div>
+          `;
+        } else {
+          replyHtml = `
+            <div class="inline-agent-qa-answer">
+              <span class="inline-agent-qa-role inline-agent-qa-role-agent">Agent</span>
+              <div class="inline-agent-qa-answer-body">${this.formatAgentMessage(ex.answer)}</div>
+            </div>
+          `;
+        }
+        return `
+          <div class="inline-agent-qa-exchange">
+            <div class="inline-agent-qa-question">
+              <span class="inline-agent-qa-role">You</span>
+              <div class="inline-agent-qa-question-text">${escapeHtml(ex.question)}</div>
+            </div>
+            ${replyHtml}
+          </div>
+        `;
+      }).join('');
+
+      const card = document.createElement('div');
+      card.className = 'inline-agent-qa-card';
+      card.setAttribute('data-qa-thread-id', thread.id);
+      card.innerHTML = `
+        <div class="inline-agent-qa-header">
+          <div class="inline-agent-qa-title">
+            <span class="inline-agent-qa-pill">Agent Q&amp;A</span>
+            <span class="inline-agent-qa-loc">Line ${thread.line}</span>
+            <span class="inline-agent-qa-provider" title="${escapeHtml(providerLabel)}">${escapeHtml(providerLabel)}</span>
+          </div>
+          <div class="inline-agent-qa-actions">
+            <button type="button" class="btn btn-secondary btn-xs btn-qa-followup" ${isLoading ? 'disabled' : ''}>Follow up</button>
+            <button type="button" class="btn btn-secondary btn-xs btn-qa-copy" ${latestAnswer ? '' : 'disabled'} title="Copy latest answer">Copy</button>
+            <button type="button" class="icon-btn btn-qa-dismiss" title="Dismiss Q&A" aria-label="Dismiss Q&A">&times;</button>
+          </div>
+        </div>
+        <div class="inline-agent-qa-thread">${exchangesHtml}</div>
+        ${thread.followUpOpen ? `
+          <div class="inline-agent-qa-followup">
+            <input type="text" class="select-input inline-agent-qa-followup-input" placeholder="Ask a follow-up question about this line..." value="${escapeHtml(thread.followUpDraft || '')}" />
+            <div class="inline-agent-qa-followup-btns">
+              <button type="button" class="btn btn-secondary btn-xs btn-qa-followup-cancel">Cancel</button>
+              <button type="button" class="btn btn-agent-ask btn-xs btn-qa-followup-send">Ask</button>
+            </div>
+          </div>
+        ` : ''}
+      `;
+
+      const followUpBtn = card.querySelector('.btn-qa-followup');
+      if (followUpBtn) {
+        followUpBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          thread.followUpOpen = true;
+          this.renderInlineQuestions();
+          const inp = document.querySelector(`.inline-agent-qa-card[data-qa-thread-id="${CSS.escape(thread.id)}"] .inline-agent-qa-followup-input`);
+          if (inp) inp.focus();
+        });
+      }
+
+      const copyBtn = card.querySelector('.btn-qa-copy');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!latestAnswer) return;
+          await this.copyTextToClipboard(latestAnswer);
+          this.showToast('Copied agent answer');
+        });
+      }
+
+      const dismissBtn = card.querySelector('.btn-qa-dismiss');
+      if (dismissBtn) {
+        dismissBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (ro) ro.disconnect();
+          this.dismissInlineQuestion(thread.id);
+        });
+      }
+
+      card.querySelectorAll('.btn-configure-agent').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (this.agentConfig.provider !== 'local') {
+            this.agentSettingsOpen = true;
+          }
+          this.openAgentModal();
+        });
+      });
+
+      const followUpInput = card.querySelector('.inline-agent-qa-followup-input');
+      if (followUpInput) {
+        followUpInput.addEventListener('input', (e) => {
+          thread.followUpDraft = e.target.value;
+        });
+        const submitFollowUp = async () => {
+          const val = followUpInput.value.trim();
+          if (!val) return;
+          await this.askAgentInline(thread.filePath, thread.line, val, thread.id);
+        };
+        const cancelFollowUp = () => {
+          thread.followUpOpen = false;
+          thread.followUpDraft = '';
+          this.renderInlineQuestions();
+        };
+        followUpInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            submitFollowUp();
+          } else if (e.key === 'Escape') {
+            e.stopPropagation();
+            cancelFollowUp();
+          }
+        });
+        const sendBtn = card.querySelector('.btn-qa-followup-send');
+        const cancelBtn = card.querySelector('.btn-qa-followup-cancel');
+        if (sendBtn) sendBtn.addEventListener('click', (e) => { e.stopPropagation(); submitFollowUp(); });
+        if (cancelBtn) cancelBtn.addEventListener('click', (e) => { e.stopPropagation(); cancelFollowUp(); });
+      }
+
+      td.appendChild(card);
+      qaRow.appendChild(td);
+      anchorRow.parentNode.insertBefore(qaRow, anchorRow.nextSibling);
+
+      if (spacerRow) {
+        ro = new ResizeObserver(() => {
+          if (spacerRow && spacerRow.isConnected && qaRow.isConnected) {
+            spacerRow.style.height = `${qaRow.offsetHeight}px`;
+          }
+        });
+        ro.observe(qaRow);
       }
     },
 
@@ -3766,7 +4115,7 @@ function reviewApp() {
     extractCodePositionFromEvent(e) {
       const target = e.target;
       if (!target || !target.closest) return null;
-      if (target.closest('.d2h-code-linenumber, .d2h-code-side-linenumber, .inline-comment-box, .existing-comment-card, button, input, textarea, select')) {
+      if (target.closest('.d2h-code-linenumber, .d2h-code-side-linenumber, .inline-comment-box, .existing-comment-card, .inline-agent-qa-card, button, input, textarea, select')) {
         return null;
       }
       const codeLineEl = target.closest('.d2h-code-line, .d2h-code-side-line, .codebase-code-line');

@@ -395,3 +395,174 @@ func TestAgentValidationErrors(t *testing.T) {
 		t.Fatalf("expected 400 for missing Anthropic API key, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestAgentAskEndpointHTTPAndLocalSession(t *testing.T) {
+	srv, handler, _ := newAgentTestServer(t)
+
+	// Create a sample file inside repoRoot so GetLineContext injects real code context
+	sampleCode := strings.Join([]string{
+		"package main",
+		"",
+		"import \"fmt\"",
+		"",
+		"func computeTotal(items []int) int {",
+		"\tsum := 0",
+		"\tfor _, v := range items {",
+		"\t\tsum += v",
+		"\t}",
+		"\treturn sum",
+		"}",
+		"",
+		"func main() {",
+		"\tfmt.Println(computeTotal([]int{1, 2, 3}))",
+		"}",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(srv.repoRoot, "calc.go"), []byte(sampleCode), 0644); err != nil {
+		t.Fatalf("write calc.go: %v", err)
+	}
+
+	// 1. Validation errors
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/ask", strings.NewReader(`{"question":"   ","filePath":"calc.go","line":8}`))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty question, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/ask", strings.NewReader(`{"question":"Why?","filePath":"calc.go","line":-1}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for negative line, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. HTTP provider (Anthropic mock)
+	var receivedPrompt string
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if len(payload.Messages) > 0 {
+			receivedPrompt = payload.Messages[len(payload.Messages)-1].Content
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"content": []map[string]string{
+				{"type": "text", "text": "It accumulates each element into `sum`."},
+			},
+		})
+	}))
+	defer mockAPI.Close()
+
+	cfgPayload, _ := json.Marshal(map[string]interface{}{
+		"provider": ProviderAnthropic,
+		"model":    "claude-sonnet-4-20250514",
+		"baseUrl":  mockAPI.URL,
+		"apiKey":   "sk-ant-ask-test",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/config", bytes.NewReader(cfgPayload))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save anthropic config failed: %d", rr.Code)
+	}
+
+	askBody := `{"question":"Could this overflow?","filePath":"calc.go","line":8}`
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/ask", strings.NewReader(askBody))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /api/agent/ask, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var askResp struct {
+		ID        string         `json:"id"`
+		FilePath  string         `json:"filePath"`
+		Line      int            `json:"line"`
+		Question  string         `json:"question"`
+		Answer    string         `json:"answer"`
+		Provider  string         `json:"provider"`
+		Timestamp time.Time      `json:"timestamp"`
+		Messages  []AgentMessage `json:"messages"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&askResp); err != nil {
+		t.Fatalf("decode ask response: %v", err)
+	}
+	if askResp.ID == "" || askResp.FilePath != "calc.go" || askResp.Line != 8 {
+		t.Fatalf("unexpected ask response metadata: %+v", askResp)
+	}
+	if askResp.Question != "Could this overflow?" || askResp.Answer != "It accumulates each element into `sum`." {
+		t.Fatalf("unexpected ask Q&A content: %+v", askResp)
+	}
+	if !strings.Contains(askResp.Provider, "Anthropic") {
+		t.Errorf("expected Anthropic provider label, got %q", askResp.Provider)
+	}
+	if askResp.Timestamp.IsZero() {
+		t.Errorf("expected non-zero timestamp")
+	}
+	if !strings.Contains(receivedPrompt, "calc.go") ||
+		!strings.Contains(receivedPrompt, "line 8") ||
+		!strings.Contains(receivedPrompt, "sum += v") ||
+		!strings.Contains(receivedPrompt, "func computeTotal") ||
+		!strings.Contains(receivedPrompt, "Could this overflow?") {
+		t.Errorf("expected injected file/line/snippet/question in prompt, got:\n%s", receivedPrompt)
+	}
+	if len(srv.agent.ListMessages()) != 2 {
+		t.Errorf("expected exchange appended to agent history (2 messages), got %d", len(srv.agent.ListMessages()))
+	}
+	if len(srv.store.List()) != 0 {
+		t.Errorf("expected CommentStore to stay untouched (0 comments), got %d", len(srv.store.List()))
+	}
+
+	// 3. Connected local agy session
+	binDir := t.TempDir()
+	mockAgy := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\nprompt=$(cat)\nprintf \"AGY_REPLY args=[%s] prompt=[%s]\" \"$*\" \"$prompt\"\n"
+	if err := os.WriteFile(mockAgy, []byte(script), 0755); err != nil {
+		t.Fatalf("write mock agy: %v", err)
+	}
+	t.Setenv("REVIEW_AGY_BIN", mockAgy)
+
+	localCfg, _ := json.Marshal(map[string]interface{}{
+		"provider":       ProviderLocal,
+		"sessionHarness": HarnessAgy,
+		"sessionId":      "ask-session-1234",
+		"sessionTitle":   "Inline Ask Session",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/config", bytes.NewReader(localCfg))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save local config failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/agent/ask", strings.NewReader(`{"question":"Explain this loop","filePath":"calc.go","line":7}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 from local session /api/agent/ask, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var localResp struct {
+		Answer   string `json:"answer"`
+		Provider string `json:"provider"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&localResp); err != nil {
+		t.Fatalf("decode local ask response: %v", err)
+	}
+	if !strings.Contains(localResp.Answer, "--resume ask-session-1234 -p") ||
+		!strings.Contains(localResp.Answer, "calc.go") ||
+		!strings.Contains(localResp.Answer, "for _, v := range items") ||
+		!strings.Contains(localResp.Answer, "Explain this loop") {
+		t.Errorf("unexpected local session answer:\n%s", localResp.Answer)
+	}
+	if localResp.Provider != "agy · Inline Ask Session" {
+		t.Errorf("expected provider label 'agy · Inline Ask Session', got %q", localResp.Provider)
+	}
+	if len(srv.store.List()) != 0 {
+		t.Errorf("expected CommentStore to remain empty after local session ask, got %d", len(srv.store.List()))
+	}
+}

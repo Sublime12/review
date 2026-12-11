@@ -3828,3 +3828,254 @@ func TestSessionsModalResizableAndMultiViewportQA(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineAskAgentOnCodeLine(t *testing.T) {
+	mockLS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/product.v1.ConversationService/ListConversations" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"conversations": []map[string]interface{}{
+				{
+					"id": "e2e-inline-qa-session-1",
+					"annotations": map[string]interface{}{
+						"title":    "Inline QA Session",
+						"archived": false,
+					},
+					"state": map[string]interface{}{
+						"runState":   "RUN_STATE_RUNNING",
+						"updateTime": time.Now().UTC().Format(time.RFC3339),
+					},
+				},
+			},
+		})
+	}))
+	defer mockLS.Close()
+
+	binDir := t.TempDir()
+	capturedPromptFile := filepath.Join(binDir, "captured_prompts.log")
+	mockAgy := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\n" +
+		"prompt=$(cat)\n" +
+		fmt.Sprintf("printf \"===PROMPT===\\n%%s\\n\" \"$prompt\" >> %q\n", capturedPromptFile) +
+		"cat <<'EOF'\n" +
+		"Here is a quick explanation with `inlineCode`:\n\n" +
+		"```go\n" +
+		"fmt.Println(\"ok\")\n" +
+		"```\n" +
+		"EOF\n"
+	if err := os.WriteFile(mockAgy, []byte(script), 0755); err != nil {
+		t.Fatalf("write mock agy bin: %v", err)
+	}
+
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", strings.TrimPrefix(mockLS.URL, "http://"))
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "e2e-inline-qa-csrf")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("REVIEW_AGY_BIN", mockAgy)
+
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+
+	page, err := browser.NewPage()
+	if err != nil {
+		t.Fatalf("Could not create page: %v", err)
+	}
+	defer page.Close()
+	if err := page.SetViewportSize(1440, 900); err != nil {
+		t.Fatalf("SetViewportSize: %v", err)
+	}
+
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Could not goto %s: %v", baseURL, err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible,
+	}); err != nil {
+		t.Fatalf("Diff did not render: %v", err)
+	}
+
+	// Connect to the mock local agy session via the Agent modal
+	if err := page.Locator(".agent-chat-btn").Click(); err != nil {
+		t.Fatalf("Failed to open Agent modal: %v", err)
+	}
+	modal := page.Locator(".agent-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Agent modal did not open: %v", err)
+	}
+	agyChip := modal.Locator(".agent-session-chip[data-harness='agy'][data-session-id='e2e-inline-qa-session-1']")
+	if err := agyChip.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Expected agy session chip: %v", err)
+	}
+	if err := agyChip.Click(); err != nil {
+		t.Fatalf("Failed to connect agy session: %v", err)
+	}
+	if err := modal.Locator(".agent-provider-pill:has-text('Inline QA Session')").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		t.Fatalf("Expected connected provider pill: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Failed to close Agent modal: %v", err)
+	}
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Agent modal did not close: %v", err)
+	}
+
+	// Click a line number in Diff view (unified mode)
+	firstLine := page.Locator(".d2h-code-linenumber:not(.d2h-info):not(.d2h-emptyplaceholder)").First()
+	if err := firstLine.Click(); err != nil {
+		t.Fatalf("Failed to click line number: %v", err)
+	}
+
+	composer := page.Locator(".inline-comment-box")
+	if err := composer.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Inline composer did not open: %v", err)
+	}
+
+	askBtn := composer.Locator(".btn-ask-agent")
+	if vis, _ := askBtn.IsVisible(); !vis {
+		t.Fatalf("Expected Ask Agent button to be visible in inline composer")
+	}
+	askTitle, _ := askBtn.GetAttribute("title")
+	if !strings.Contains(askTitle, "Inline QA Session") {
+		t.Errorf("Expected Ask Agent tooltip to mention connected session, got %q", askTitle)
+	}
+
+	if err := composer.Locator("textarea").Fill("What does this line do?"); err != nil {
+		t.Fatalf("Failed to fill question: %v", err)
+	}
+	if err := askBtn.Click(); err != nil {
+		t.Fatalf("Failed to click Ask Agent: %v", err)
+	}
+
+	qaCard := page.Locator(".inline-agent-qa-card").First()
+	if err := qaCard.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Inline Agent Q&A card did not appear: %v", err)
+	}
+
+	// Wait for formatted reply (including code block)
+	codeBlock := qaCard.Locator(".agent-code-block")
+	if err := codeBlock.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		cardText, _ := qaCard.TextContent()
+		t.Fatalf("Expected formatted code block in Q&A answer, got %q (err=%v)", cardText, err)
+	}
+	cardText, _ := qaCard.TextContent()
+	if !strings.Contains(cardText, "What does this line do?") {
+		t.Errorf("Expected user question in Q&A card, got %q", cardText)
+	}
+	if !strings.Contains(cardText, "Here is a quick explanation with inlineCode") {
+		t.Errorf("Expected agent answer in Q&A card, got %q", cardText)
+	}
+
+	// Verify captured prompt sent to mock agy binary included file path, line number, code snippet, and question
+	capturedBytes, err := os.ReadFile(capturedPromptFile)
+	if err != nil {
+		t.Fatalf("Failed to read captured prompt file: %v", err)
+	}
+	capturedPrompt := string(capturedBytes)
+	if !strings.Contains(capturedPrompt, "Question about `") ||
+		!strings.Contains(capturedPrompt, "(line ") ||
+		!strings.Contains(capturedPrompt, " | ") ||
+		!strings.Contains(capturedPrompt, "What does this line do?") {
+		t.Errorf("Captured prompt missing expected context/question:\n%s", capturedPrompt)
+	}
+
+	// Verify review comments count stayed 0
+	if badgeVis, _ := page.Locator("header .badge").IsVisible(); badgeVis {
+		t.Errorf("Expected header .badge to stay hidden when asking inline questions")
+	}
+	commentsPill, _ := page.Locator(".all-comments-btn .comments-count-pill").TextContent()
+	if strings.TrimSpace(commentsPill) != "0" {
+		t.Errorf("Expected review comments count to remain 0, got %q", commentsPill)
+	}
+	if existingCount, _ := page.Locator(".existing-comment-card").Count(); existingCount != 0 {
+		t.Errorf("Expected 0 .existing-comment-card elements, got %d", existingCount)
+	}
+
+	// Verify persistence across view mode switch (unified -> side-by-side -> unified)
+	if _, err := page.Locator(".view-select").SelectOption(playwright.SelectOptionValues{Values: &[]string{"side-by-side"}}); err != nil {
+		t.Fatalf("Failed to switch to side-by-side: %v", err)
+	}
+	if err := page.Locator(".inline-agent-qa-card").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Q&A card did not persist in side-by-side view: %v", err)
+	}
+	if _, err := page.Locator(".view-select").SelectOption(playwright.SelectOptionValues{Values: &[]string{"line-by-line"}}); err != nil {
+		t.Fatalf("Failed to switch back to unified: %v", err)
+	}
+	qaCard = page.Locator(".inline-agent-qa-card").First()
+	if err := qaCard.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("Q&A card did not persist back in unified view: %v", err)
+	}
+
+	// Ask a follow-up question on the same line
+	if err := qaCard.Locator(".btn-qa-followup").Click(); err != nil {
+		t.Fatalf("Failed to click Follow up: %v", err)
+	}
+	followUpInput := qaCard.Locator(".inline-agent-qa-followup-input")
+	if err := followUpInput.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Follow-up input did not appear: %v", err)
+	}
+	if err := followUpInput.Fill("Any edge cases?"); err != nil {
+		t.Fatalf("Failed to fill follow-up: %v", err)
+	}
+	if err := qaCard.Locator(".btn-qa-followup-send").Click(); err != nil {
+		t.Fatalf("Failed to submit follow-up: %v", err)
+	}
+	if err := qaCard.Locator(".inline-agent-qa-exchange").Nth(1).Locator(".inline-agent-qa-answer-body").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		t.Fatalf("Follow-up answer did not appear: %v", err)
+	}
+	if exCount, _ := qaCard.Locator(".inline-agent-qa-exchange").Count(); exCount != 2 {
+		t.Errorf("Expected 2 exchanges in inline Q&A thread, got %d", exCount)
+	}
+
+	// Verify clean bounds and zero horizontal overflow at 1440x900 and 640x800
+	for _, vp := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"desktop-1440", 1440, 900},
+		{"narrow-640", 640, 800},
+	} {
+		if err := page.SetViewportSize(vp.width, vp.height); err != nil {
+			t.Fatalf("[%s] SetViewportSize: %v", vp.name, err)
+		}
+		if vp.width <= 640 {
+			// Collapse mobile sidebar if open so diff area is unobstructed
+			if vis, _ := page.Locator(".sidebar-mobile-backdrop").IsVisible(); vis {
+				_ = page.Locator(".sidebar-mobile-backdrop").Click()
+			}
+		}
+		box, err := qaCard.BoundingBox()
+		if err != nil || box == nil {
+			t.Fatalf("[%s] Failed to get Q&A card bounding box: %v", vp.name, err)
+		}
+		if box.Width <= 0 || box.X < -1 || box.X+box.Width > float64(vp.width)+1 {
+			t.Errorf("[%s] Q&A card outside viewport %dx%d: box=(x=%.1f, y=%.1f, w=%.1f, h=%.1f)",
+				vp.name, vp.width, vp.height, box.X, box.Y, box.Width, box.Height)
+		}
+		overflowRaw, err := qaCard.Evaluate(`el => el.scrollWidth - el.clientWidth`, nil)
+		if err != nil {
+			t.Fatalf("[%s] Failed to measure Q&A card overflow: %v", vp.name, err)
+		}
+		if diff, ok := overflowRaw.(float64); ok && diff > 1 {
+			t.Errorf("[%s] Q&A card has horizontal overflow: %.1fpx", vp.name, diff)
+		} else if diffInt, ok := overflowRaw.(int); ok && diffInt > 1 {
+			t.Errorf("[%s] Q&A card has horizontal overflow: %dpx", vp.name, diffInt)
+		}
+	}
+
+	// Dismiss the Q&A card
+	if err := qaCard.Locator(".btn-qa-dismiss").Click(); err != nil {
+		t.Fatalf("Failed to click Dismiss: %v", err)
+	}
+	if err := qaCard.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden, Timeout: playwright.Float(3000)}); err != nil {
+		t.Fatalf("Q&A card did not dismiss: %v", err)
+	}
+}

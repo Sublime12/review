@@ -91,6 +91,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agent/sessions", s.handleAgentSessions)
 	mux.HandleFunc("/api/agent/messages", s.handleAgentMessages)
 	mux.HandleFunc("/api/agent/send", s.handleAgentSend)
+	mux.HandleFunc("/api/agent/ask", s.handleAgentAsk)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/activate", s.handleSessionActivate)
 	mux.HandleFunc("/api/lsp/status", s.handleLSPStatus)
