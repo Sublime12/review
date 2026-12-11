@@ -65,6 +65,36 @@ function reviewApp() {
     renamingSessionId: null,
     renamingSessionDraft: '',
     inspectedSessionId: null,
+    lspModalOpen: false,
+    lspStatusLoading: false,
+    lspStatus: {
+      masonBinDir: '',
+      masonBinFound: false,
+      servers: []
+    },
+    lspCursor: null,
+    lspPendingPrefix: '',
+    lspPrefixTimer: null,
+    lspPopover: {
+      open: false,
+      loading: false,
+      locationsLoading: false,
+      x: 0,
+      y: 0,
+      file: '',
+      line: 0,
+      character: 0,
+      symbol: '',
+      language: '',
+      server: '',
+      available: true,
+      contents: '',
+      error: '',
+      locations: [],
+      locationsLabel: '',
+      locationsMessage: ''
+    },
+    _lspListenersBound: false,
     commentsModalFilter: 'all',
     commentsPromptPreview: false,
     promptPreviewText: '',
@@ -180,19 +210,34 @@ function reviewApp() {
       return (this.sessions || []).filter(s => !s.isCurrentRepo);
     },
 
+    get lspAvailableCount() {
+      const list = (this.lspStatus && this.lspStatus.servers) || [];
+      return list.filter(s => s.available || s.running).length;
+    },
+
     async init() {
       if (this.initialized) return;
       this.initialized = true;
       this.setupHeaderObserver();
       this.setupDiffResizeObserver();
       this.setupKeyboardShortcuts();
+      this.setupLspListeners();
       this.$watch('fileFilter', () => this.updateFileFilter());
       await this.loadConfig();
       await this.loadStatus();
       await this.loadSessions(true);
       await this.loadComments();
+      this.loadLspStatus();
       if (this.loadRequestId === 0) {
         await this.loadDiff();
+      }
+    },
+
+    clearLspPendingPrefix() {
+      this.lspPendingPrefix = '';
+      if (this.lspPrefixTimer) {
+        clearTimeout(this.lspPrefixTimer);
+        this.lspPrefixTimer = null;
       }
     },
 
@@ -201,6 +246,17 @@ function reviewApp() {
       this._shortcutsBound = true;
       window.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
+          this.clearLspPendingPrefix();
+          if (this.lspPopover.open) {
+            e.preventDefault();
+            this.closeLspPopover();
+            return;
+          }
+          if (this.lspModalOpen) {
+            e.preventDefault();
+            this.lspModalOpen = false;
+            return;
+          }
           if (this.shortcutsModalOpen) {
             e.preventDefault();
             this.shortcutsModalOpen = false;
@@ -234,7 +290,33 @@ function reviewApp() {
           return;
         }
 
+        if (this.lspPendingPrefix === 'g') {
+          this.clearLspPendingPrefix();
+          if (e.key === 'd') {
+            e.preventDefault();
+            this.triggerLspDefinitionFromCursor('definition');
+            return;
+          }
+          if (e.key === 'y' || e.key === 'D') {
+            e.preventDefault();
+            this.triggerLspDefinitionFromCursor('type-definition');
+            return;
+          }
+        }
+
         switch (e.key) {
+          case 'g':
+            this.lspPendingPrefix = 'g';
+            if (this.lspPrefixTimer) clearTimeout(this.lspPrefixTimer);
+            this.lspPrefixTimer = setTimeout(() => {
+              this.lspPendingPrefix = '';
+              this.lspPrefixTimer = null;
+            }, 700);
+            break;
+          case 'K':
+            e.preventDefault();
+            this.triggerLspHoverFromCursor();
+            break;
           case 'j':
             e.preventDefault();
             this.navigateFile(1);
@@ -3122,8 +3204,450 @@ function reviewApp() {
         html = html.replace(/`([^`\n]+)`/g, '<code class="agent-inline-code">$1</code>');
         return `<span class="agent-text-segment">${html}</span>`;
       }).join('');
+    },
+
+    setupLspListeners() {
+      if (this._lspListenersBound) return;
+      this._lspListenersBound = true;
+
+      const viewer = document.getElementById('diff-viewer');
+      if (viewer) {
+        viewer.addEventListener('mousemove', (e) => {
+          const pos = this.extractCodePositionFromEvent(e);
+          if (pos) {
+            this.lspCursor = pos;
+          }
+        });
+
+        viewer.addEventListener('click', (e) => {
+          const pos = this.extractCodePositionFromEvent(e);
+          if (pos) {
+            this.lspCursor = pos;
+          }
+          if (!(e.altKey || e.ctrlKey || e.metaKey)) return;
+          if (!pos) return;
+          e.preventDefault();
+          e.stopPropagation();
+          this.inspectSymbolAt(pos.file, pos.line, pos.character, pos.symbol, pos.x, pos.y);
+        });
+      }
+
+      document.addEventListener('click', (e) => {
+        if (!this.lspPopover.open) return;
+        if (e.target && e.target.closest && e.target.closest('.lsp-popover')) return;
+        this.closeLspPopover();
+      });
+    },
+
+    async loadLspStatus() {
+      this.lspStatusLoading = true;
+      try {
+        const res = await fetch('/api/lsp/status');
+        if (res.ok) {
+          const data = await res.json();
+          this.lspStatus = {
+            masonBinDir: data.masonBinDir || '',
+            masonBinFound: Boolean(data.masonBinFound),
+            servers: Array.isArray(data.servers) ? data.servers : []
+          };
+        }
+      } catch (err) {
+        console.error('Error loading LSP status:', err);
+      } finally {
+        this.lspStatusLoading = false;
+      }
+    },
+
+    async openLspModal() {
+      this.lspModalOpen = true;
+      await this.loadLspStatus();
+    },
+
+    closeLspPopover() {
+      this.lspPopover.open = false;
+    },
+
+    clampPopoverPosition(clientX, clientY) {
+      const popWidth = 420;
+      const popHeight = 260;
+      const margin = 12;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      let x = clientX + 12;
+      let y = clientY + 16;
+      if (x + popWidth > vw - margin) {
+        x = Math.max(margin, vw - popWidth - margin);
+      }
+      if (y + popHeight > vh - margin) {
+        y = Math.max(margin, clientY - popHeight - 12);
+      }
+      return { x: Math.round(x), y: Math.round(y) };
+    },
+
+    extractCodePositionFromEvent(e) {
+      const target = e.target;
+      if (!target || !target.closest) return null;
+      if (target.closest('.d2h-code-linenumber, .d2h-code-side-linenumber, .inline-comment-box, .existing-comment-card, button, input, textarea, select')) {
+        return null;
+      }
+      const codeLineEl = target.closest('.d2h-code-line, .d2h-code-side-line, .codebase-code-line');
+      if (!codeLineEl) return null;
+
+      const row = codeLineEl.closest('tr');
+      const fileEl = codeLineEl.closest('.d2h-file-wrapper');
+      if (!row || !fileEl) return null;
+
+      const filePath = fileEl.getAttribute('data-file-path') ||
+        (fileEl.querySelector('.d2h-file-name') ? fileEl.querySelector('.d2h-file-name').textContent.trim() : '');
+      if (!filePath) return null;
+
+      const lineCell = row.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
+      const lineNum = extractLineNumber(lineCell);
+      if (!lineNum) return null;
+
+      const codeCtn = codeLineEl.querySelector('.d2h-code-line-ctn') || codeLineEl;
+      const { character, symbol } = computeCharacterOffset(codeCtn, e.clientX, e.clientY);
+
+      return {
+        file: filePath,
+        line: lineNum,
+        character,
+        symbol,
+        x: e.clientX,
+        y: e.clientY
+      };
+    },
+
+    getActiveLspTarget() {
+      if (this.lspCursor && this.lspCursor.file && this.lspCursor.line > 0) {
+        return this.lspCursor;
+      }
+      if (this.lspPopover.open && this.lspPopover.file && this.lspPopover.line > 0) {
+        return {
+          file: this.lspPopover.file,
+          line: this.lspPopover.line,
+          character: this.lspPopover.character,
+          symbol: this.lspPopover.symbol,
+          x: this.lspPopover.x,
+          y: this.lspPopover.y
+        };
+      }
+      return null;
+    },
+
+    triggerLspHoverFromCursor() {
+      const target = this.getActiveLspTarget();
+      if (!target) {
+        this.showToast('Hover over a symbol in code and press K');
+        return;
+      }
+      this.inspectSymbolAt(target.file, target.line, target.character, target.symbol, target.x, target.y);
+    },
+
+    async triggerLspDefinitionFromCursor(kind) {
+      const target = this.getActiveLspTarget();
+      if (!target) {
+        this.showToast(kind === 'type-definition' ? 'Hover over a symbol in code and press gy' : 'Hover over a symbol in code and press gd');
+        return;
+      }
+
+      const pos = this.clampPopoverPosition(target.x, target.y);
+      const endpoint = kind === 'type-definition' ? '/api/lsp/type-definition' : '/api/lsp/definition';
+      const label = kind === 'type-definition' ? 'Type Definitions' : 'Definitions';
+
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: target.file,
+            line: target.line,
+            character: target.character
+          })
+        });
+        const data = await res.json();
+        const locs = Array.isArray(data.locations) ? data.locations : [];
+
+        if (locs.length === 1 && locs[0].inRepo) {
+          this.closeLspPopover();
+          await this.navigateToLspLocation(locs[0]);
+          return;
+        }
+
+        this.lspPopover = {
+          open: true,
+          loading: false,
+          locationsLoading: false,
+          x: pos.x,
+          y: pos.y,
+          file: target.file,
+          line: target.line,
+          character: target.character,
+          symbol: target.symbol,
+          language: data.language || '',
+          server: data.server || '',
+          available: data.available !== false,
+          contents: '',
+          error: data.error || '',
+          locations: locs,
+          locationsLabel: label,
+          locationsMessage: (!data.error && locs.length === 0) ? `No ${kind === 'type-definition' ? 'type definition' : 'definition'} found.` : ''
+        };
+      } catch (err) {
+        console.error('Error querying LSP definition:', err);
+        this.showToast('Failed to query language server');
+      }
+    },
+
+    async inspectSymbolAt(file, line, character, symbol, clientX, clientY) {
+      const pos = this.clampPopoverPosition(clientX, clientY);
+      this.lspPopover = {
+        open: true,
+        loading: true,
+        locationsLoading: false,
+        x: pos.x,
+        y: pos.y,
+        file,
+        line,
+        character,
+        symbol: symbol || '',
+        language: '',
+        server: '',
+        available: true,
+        contents: '',
+        error: '',
+        locations: [],
+        locationsLabel: '',
+        locationsMessage: ''
+      };
+
+      try {
+        const res = await fetch('/api/lsp/hover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file, line, character })
+        });
+        const data = await res.json();
+        if (!this.lspPopover.open || this.lspPopover.file !== file || this.lspPopover.line !== line) {
+          return;
+        }
+        this.lspPopover.loading = false;
+        this.lspPopover.language = data.language || '';
+        this.lspPopover.server = data.server || '';
+        this.lspPopover.available = data.available !== false;
+        this.lspPopover.contents = data.contents || '';
+        this.lspPopover.error = data.error || '';
+        this.loadLspStatus();
+      } catch (err) {
+        console.error('Error querying LSP hover:', err);
+        this.lspPopover.loading = false;
+        this.lspPopover.error = 'Failed to query language server';
+      }
+    },
+
+    async queryLspLocations(kind) {
+      if (!this.lspPopover.open) return;
+      const endpoint = kind === 'type-definition' ? '/api/lsp/type-definition' : '/api/lsp/definition';
+      const label = kind === 'type-definition' ? 'Type Definitions' : 'Definitions';
+
+      this.lspPopover.locationsLoading = true;
+      this.lspPopover.locationsMessage = '';
+      this.lspPopover.locations = [];
+      this.lspPopover.locationsLabel = label;
+
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            file: this.lspPopover.file,
+            line: this.lspPopover.line,
+            character: this.lspPopover.character
+          })
+        });
+        const data = await res.json();
+        this.lspPopover.locationsLoading = false;
+        if (data.error) {
+          this.lspPopover.locationsMessage = data.error;
+          return;
+        }
+        const locs = Array.isArray(data.locations) ? data.locations : [];
+        if (locs.length === 0) {
+          this.lspPopover.locationsMessage = `No ${kind === 'type-definition' ? 'type definition' : 'definition'} found.`;
+          return;
+        }
+        if (locs.length === 1 && locs[0].inRepo) {
+          this.closeLspPopover();
+          await this.navigateToLspLocation(locs[0]);
+          return;
+        }
+        this.lspPopover.locations = locs;
+      } catch (err) {
+        console.error('Error querying LSP locations:', err);
+        this.lspPopover.locationsLoading = false;
+        this.lspPopover.locationsMessage = 'Failed to query language server';
+      }
+    },
+
+    async navigateToLspLocation(loc) {
+      if (!loc || !loc.file) return;
+      if (!loc.inRepo) {
+        this.showToast(`Definition is outside repository: ${loc.file}:${loc.line}`);
+        return;
+      }
+      this.closeLspPopover();
+
+      if (this.diffMode !== 'codebase') {
+        const fileEl = document.querySelector(`[data-file-path="${CSS.escape(loc.file)}"]`);
+        if (fileEl) {
+          if (fileEl.classList.contains('filter-hidden')) {
+            this.clearFileFilter();
+          }
+          if (fileEl.classList.contains('is-viewed') || fileEl.querySelector('.d2h-d-none')) {
+            this.applyFileCollapsedState(fileEl, false);
+            this.viewedFiles = { ...this.viewedFiles, [loc.file]: false };
+            this.scheduleSplitRowSync(fileEl);
+          }
+          let targetRow = null;
+          const sideDiffs = fileEl.querySelectorAll('.d2h-file-side-diff');
+          if (sideDiffs.length >= 2) {
+            for (const pane of [sideDiffs[1], sideDiffs[0]]) {
+              for (const el of pane.querySelectorAll('.d2h-code-side-linenumber')) {
+                if (extractLineNumber(el) === loc.line) {
+                  targetRow = el.closest('tr');
+                  break;
+                }
+              }
+              if (targetRow) break;
+            }
+          } else {
+            for (const el of fileEl.querySelectorAll('.d2h-code-linenumber')) {
+              if (extractLineNumber(el) === loc.line) {
+                targetRow = el.closest('tr');
+                break;
+              }
+            }
+          }
+          if (targetRow) {
+            this.activeFile = loc.file;
+            this.scrollSpyPausedUntil = Date.now() + 500;
+            targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            this.flashHighlight(targetRow);
+            return;
+          }
+        }
+
+        this.userChangedDiffMode = true;
+        this.diffMode = 'codebase';
+        this.activeFile = loc.file;
+        this.saveConfig();
+        await this.loadCodebaseFiles();
+        await this.openCodebaseFile(loc.file, loc.line);
+        return;
+      }
+
+      await this.openCodebaseFile(loc.file, loc.line);
+    },
+
+    formatLspHover(contents) {
+      if (!contents) return '';
+      const parts = [];
+      const regex = /```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g;
+      let lastIndex = 0;
+      let match;
+      while ((match = regex.exec(contents)) !== null) {
+        if (match.index > lastIndex) {
+          const textSegment = contents.slice(lastIndex, match.index).trim();
+          if (textSegment) {
+            parts.push(`<div class="lsp-hover-text">${formatInlineMarkdown(textSegment)}</div>`);
+          }
+        }
+        const codeText = match[2].replace(/\n$/, '');
+        parts.push(`<pre class="lsp-hover-code"><code>${escapeHtml(codeText)}</code></pre>`);
+        lastIndex = regex.lastIndex;
+      }
+      if (lastIndex < contents.length) {
+        const tail = contents.slice(lastIndex).trim();
+        if (tail) {
+          parts.push(`<div class="lsp-hover-text">${formatInlineMarkdown(tail)}</div>`);
+        }
+      }
+      return parts.join('');
     }
   };
+}
+
+function formatInlineMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/`([^`\n]+)`/g, '<code class="lsp-inline-code">$1</code>')
+    .replace(/\n/g, '<br>');
+}
+
+function computeCharacterOffset(codeCtn, clientX, clientY) {
+  const fullText = codeCtn.textContent || '';
+  let offset = 0;
+  let resolved = false;
+
+  let caretNode = null;
+  let caretOffset = 0;
+  if (typeof document.caretRangeFromPoint === 'function') {
+    const range = document.caretRangeFromPoint(clientX, clientY);
+    if (range) {
+      caretNode = range.startContainer;
+      caretOffset = range.startOffset;
+    }
+  } else if (typeof document.caretPositionFromPoint === 'function') {
+    const pos = document.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      caretNode = pos.offsetNode;
+      caretOffset = pos.offset;
+    }
+  }
+
+  if (caretNode && codeCtn.contains(caretNode)) {
+    const walker = document.createTreeWalker(codeCtn, NodeFilter.SHOW_TEXT, null);
+    let current = walker.nextNode();
+    let acc = 0;
+    while (current) {
+      if (current === caretNode) {
+        offset = acc + caretOffset;
+        resolved = true;
+        break;
+      }
+      acc += current.nodeValue ? current.nodeValue.length : 0;
+      current = walker.nextNode();
+    }
+  }
+
+  if (!resolved) {
+    const firstIdent = fullText.search(/[A-Za-z_$]/);
+    offset = firstIdent >= 0 ? firstIdent : 0;
+  }
+
+  if (offset > fullText.length) {
+    offset = fullText.length;
+  }
+
+  const symbol = extractIdentifierAt(fullText, offset);
+  return { character: offset, symbol };
+}
+
+function extractIdentifierAt(text, offset) {
+  if (!text) return '';
+  const isIdent = (ch) => /[A-Za-z0-9_$]/.test(ch);
+  let pos = offset;
+  if (pos >= text.length || !isIdent(text[pos])) {
+    if (pos > 0 && isIdent(text[pos - 1])) {
+      pos = pos - 1;
+    } else {
+      return '';
+    }
+  }
+  let start = pos;
+  while (start > 0 && isIdent(text[start - 1])) start--;
+  let end = pos + 1;
+  while (end < text.length && isIdent(text[end])) end++;
+  return text.slice(start, end);
 }
 
 function extractLineNumber(lineEl) {
