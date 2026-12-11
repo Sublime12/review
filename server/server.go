@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Sublime12/local_code_review/git"
+	"github.com/Sublime12/local_code_review/lsp"
 )
 
 type Server struct {
@@ -19,6 +20,7 @@ type Server struct {
 	store       *CommentStore
 	agent       *AgentManager
 	sessions    *SessionStore
+	lspManager  *lsp.Manager
 	webFS       embed.FS
 }
 
@@ -32,10 +34,24 @@ func NewServer(repoRoot string, webFS embed.FS, defaultRef ...string) *Server {
 		defaultRef: ref,
 		store:      NewCommentStore(),
 		agent:      NewAgentManager(repoRoot),
+		lspManager: lsp.NewManager(repoRoot),
 		webFS:      webFS,
 	}
 	srv.initSessions()
 	return srv
+}
+
+func (s *Server) SetLSPManager(m *lsp.Manager) {
+	if s.lspManager != nil {
+		s.lspManager.Close()
+	}
+	s.lspManager = m
+}
+
+func (s *Server) Close() {
+	if s.lspManager != nil {
+		s.lspManager.Close()
+	}
 }
 
 func (s *Server) SetDefaultMode(mode string) {
@@ -60,6 +76,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agent/send", s.handleAgentSend)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/activate", s.handleSessionActivate)
+	mux.HandleFunc("/api/lsp/status", s.handleLSPStatus)
+	mux.HandleFunc("/api/lsp/hover", s.handleLSPHover)
+	mux.HandleFunc("/api/lsp/definition", s.handleLSPDefinition)
+	mux.HandleFunc("/api/lsp/type-definition", s.handleLSPTypeDefinition)
 
 	subFS, err := fs.Sub(s.webFS, "web")
 	if err != nil {

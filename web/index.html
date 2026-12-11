@@ -101,6 +101,14 @@
           <span>Sessions</span>
         </button>
 
+        <button type="button" class="btn btn-secondary lsp-status-btn" @click="openLspModal()" title="Language Server (LSP) status">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M4.72 3.22a.75.75 0 0 1 1.06 1.06L2.06 8l3.72 3.72a.75.75 0 1 1-1.06 1.06L.47 8.53a.75.75 0 0 1 0-1.06l4.25-4.25Zm6.56 0a.75.75 0 1 0-1.06 1.06L13.94 8l-3.72 3.72a.75.75 0 1 0 1.06 1.06l4.25-4.25a.75.75 0 0 0 0-1.06l-4.25-4.25Z"/>
+          </svg>
+          <span>LSP</span>
+          <span class="lsp-dot" :class="{ 'is-ready': lspAvailableCount > 0 }"></span>
+        </button>
+
         <button type="button" class="btn btn-secondary all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
           <span>Comments</span>
           <span class="comments-count-pill" x-text="comments.length"></span>
@@ -513,9 +521,13 @@
             <div class="shortcut-row"><kbd>/</kbd><span>Focus file filter</span></div>
             <div class="shortcut-row"><kbd>c</kbd><span>Open / close All Comments popup</span></div>
             <div class="shortcut-row"><kbd>w</kbd><span>Toggle line wrapping</span></div>
+            <div class="shortcut-row"><kbd>K</kbd><span>LSP hover / type info (on hovered symbol)</span></div>
+            <div class="shortcut-row"><kbd>gd</kbd><span>LSP go to definition</span></div>
+            <div class="shortcut-row"><kbd>gy</kbd><span>LSP go to type definition (also gD)</span></div>
+            <div class="shortcut-row"><kbd>Alt+Click</kbd><span>Inspect symbol with LSP (or Ctrl/Cmd+Click)</span></div>
             <div class="shortcut-row"><kbd>?</kbd><span>Show / hide keyboard shortcuts</span></div>
             <div class="shortcut-row"><kbd>Ctrl+Enter</kbd><span>Save active comment</span></div>
-            <div class="shortcut-row"><kbd>Esc</kbd><span>Close dialog or cancel active editor</span></div>
+            <div class="shortcut-row"><kbd>Esc</kbd><span>Close dialog, LSP popover, or active editor</span></div>
           </div>
         </div>
       </div>
@@ -701,6 +713,85 @@
     </div>
   </template>
 
+  <template x-if="lspModalOpen">
+    <div class="comments-modal-backdrop lsp-modal-backdrop" @click.self="lspModalOpen = false">
+      <div class="comments-modal lsp-modal" role="dialog" aria-modal="true" aria-label="Language Servers (LSP)">
+        <div class="comments-modal-header">
+          <div class="comments-modal-title">
+            <h2>Language Servers (LSP)</h2>
+            <span class="comments-count-pill" x-text="lspAvailableCount + ' ready'"></span>
+          </div>
+          <div class="lsp-modal-header-actions">
+            <button type="button" class="btn btn-secondary btn-xs" @click="loadLspStatus()">Refresh</button>
+            <button type="button" class="icon-btn modal-close-btn" @click="lspModalOpen = false" title="Close (Esc)">&times;</button>
+          </div>
+        </div>
+
+        <div class="comments-modal-body lsp-modal-body">
+          <div class="lsp-discovery-meta">
+            <div class="lsp-meta-row">
+              <span class="lsp-meta-label">Discovery</span>
+              <span class="lsp-meta-value">System <code>PATH</code>, Neovim Mason bin, and <code>REVIEW_LSP_CONFIG</code></span>
+            </div>
+            <div class="lsp-meta-row">
+              <span class="lsp-meta-label">Mason bin</span>
+              <code class="lsp-meta-path" x-text="lspStatus.masonBinDir || 'Not configured'"></code>
+              <span class="lsp-pill" :class="lspStatus.masonBinFound ? 'is-available' : 'is-missing'" x-text="lspStatus.masonBinFound ? 'Found' : 'Not found'"></span>
+            </div>
+          </div>
+
+          <div class="lsp-usage-hints">
+            <div class="lsp-hints-title">Shortcuts &amp; Symbol Inspection</div>
+            <div class="lsp-hints-grid">
+              <span><kbd>K</kbd> Hover / type info</span>
+              <span><kbd>gd</kbd> Go to definition</span>
+              <span><kbd>gy</kbd> / <kbd>gD</kbd> Type definition</span>
+              <span><kbd>Alt+Click</kbd> / <kbd>Ctrl+Click</kbd> Inspect</span>
+              <span><kbd>Esc</kbd> Close popover</span>
+            </div>
+          </div>
+
+          <div class="lsp-servers-list">
+            <template x-if="lspStatusLoading">
+              <div class="modal-empty-state"><p>Loading language servers...</p></div>
+            </template>
+            <template x-if="!lspStatusLoading && lspStatus.servers.length === 0">
+              <div class="modal-empty-state"><p>No language servers configured.</p></div>
+            </template>
+            <template x-if="!lspStatusLoading && lspStatus.servers.length > 0">
+              <table class="lsp-servers-table">
+                <thead>
+                  <tr>
+                    <th>Language</th>
+                    <th>Server</th>
+                    <th>Source</th>
+                    <th>Command</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="srv in lspStatus.servers" :key="srv.language">
+                    <tr>
+                      <td><code x-text="srv.language"></code></td>
+                      <td x-text="srv.server"></td>
+                      <td><span class="lsp-source-tag" x-text="srv.source"></span></td>
+                      <td><code class="lsp-cmd-cell" :title="srv.resolvedPath || srv.command" x-text="srv.command + (srv.args && srv.args.length ? ' ' + srv.args.join(' ') : '')"></code></td>
+                      <td>
+                        <span class="lsp-pill"
+                              :class="srv.running ? 'is-running' : (srv.available ? 'is-available' : 'is-missing')"
+                              x-text="srv.running ? 'Running' : (srv.available ? 'Available' : 'Not installed')"></span>
+                      </td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </template>
+          </div>
+        </div>
+      </div>
+    </div>
+  </template>
+
   <template x-if="sessionsModalOpen">
     <div class="comments-modal-backdrop sessions-modal-backdrop" @click.self="closeSessionsModal()">
       <div class="comments-modal sessions-modal" role="dialog" aria-modal="true" aria-label="Review Sessions">
@@ -843,6 +934,74 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </template>
+
+  <template x-if="lspPopover.open">
+    <div class="lsp-popover"
+         role="dialog"
+         aria-label="LSP Symbol Inspector"
+         :style="'left: ' + lspPopover.x + 'px; top: ' + lspPopover.y + 'px;'"
+         @click.stop>
+      <div class="lsp-popover-header">
+        <div class="lsp-popover-title">
+          <strong class="lsp-popover-symbol" x-show="lspPopover.symbol" x-text="lspPopover.symbol"></strong>
+          <span class="lsp-popover-location" x-text="lspPopover.file + ':' + lspPopover.line"></span>
+          <span class="lsp-source-tag" x-show="lspPopover.server" x-text="lspPopover.server"></span>
+        </div>
+        <button type="button" class="icon-btn lsp-popover-close" @click="closeLspPopover()" title="Close (Esc)">&times;</button>
+      </div>
+
+      <div class="lsp-popover-body">
+        <div class="lsp-popover-loading" x-show="lspPopover.loading">Querying language server...</div>
+
+        <div class="lsp-popover-error" x-show="!lspPopover.loading && lspPopover.error" x-text="lspPopover.error"></div>
+
+        <div class="lsp-hover-content"
+             x-show="!lspPopover.loading && lspPopover.contents"
+             x-html="formatLspHover(lspPopover.contents)"></div>
+
+        <div class="lsp-popover-empty"
+             x-show="!lspPopover.loading && !lspPopover.error && !lspPopover.contents && lspPopover.locations.length === 0 && !lspPopover.locationsMessage">
+          No hover documentation available for this symbol.
+        </div>
+
+        <div class="lsp-popover-notice" x-show="lspPopover.locationsMessage" x-text="lspPopover.locationsMessage"></div>
+
+        <div class="lsp-locations-list" x-show="lspPopover.locations.length > 0">
+          <div class="lsp-locations-heading" x-text="lspPopover.locationsLabel || 'Locations'"></div>
+          <template x-for="(loc, idx) in lspPopover.locations" :key="loc.file + ':' + loc.line + ':' + idx">
+            <button type="button"
+                    class="lsp-location-item"
+                    :disabled="!loc.inRepo"
+                    @click="navigateToLspLocation(loc)">
+              <div class="lsp-location-path">
+                <span x-text="loc.file + ':' + loc.line"></span>
+                <span class="lsp-source-tag" x-show="!loc.inRepo">external</span>
+              </div>
+              <div class="lsp-location-snippet" x-show="loc.snippet" x-text="loc.snippet"></div>
+            </button>
+          </template>
+        </div>
+      </div>
+
+      <div class="lsp-popover-footer">
+        <div class="lsp-popover-actions">
+          <button type="button"
+                  class="btn btn-secondary btn-xs lsp-goto-def-btn"
+                  :disabled="lspPopover.loading || lspPopover.locationsLoading"
+                  @click="queryLspLocations('definition')">
+            Go to Definition
+          </button>
+          <button type="button"
+                  class="btn btn-secondary btn-xs lsp-type-def-btn"
+                  :disabled="lspPopover.loading || lspPopover.locationsLoading"
+                  @click="queryLspLocations('type-definition')">
+            Type Definition
+          </button>
+        </div>
+        <span class="lsp-popover-shortcut-hint"><kbd>K</kbd> <kbd>gd</kbd> <kbd>gy</kbd></span>
       </div>
     </div>
   </template>

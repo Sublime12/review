@@ -2,18 +2,18 @@
 
 all: review review-e2e
 
-review: main.go git/*.go server/*.go web/*
+review: main.go git/*.go lsp/*.go server/*.go web/*
 	go build -o review .
 
 build: review
 
-review-e2e: e2e/*.go git/*.go server/*.go web/*
+review-e2e: e2e/*.go git/*.go lsp/*.go server/*.go web/*
 	go test -c -o review-e2e ./e2e
 
 build-e2e: review-e2e
 
 test:
-	go test . ./git ./server -v
+	go test . ./git ./lsp ./server -v
 
 test-e2e: review-e2e
 	./review-e2e -test.v

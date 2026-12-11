@@ -71,6 +71,7 @@ func main() {
 	url := fmt.Sprintf("http://localhost:%d", assignedPort)
 
 	srv := server.NewServer(repoRoot, webAssets, opts.ref)
+	defer srv.Close()
 	if opts.codebase {
 		srv.SetDefaultMode("codebase")
 	}

@@ -1,15 +1,19 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +32,129 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("E2E_MOCK_LSP") == "1" {
+		runE2EMockLSP()
+		os.Exit(0)
+	}
 	os.Exit(runTests(m))
+}
+
+func runE2EMockLSP() {
+	repoRoot := os.Getenv("E2E_MOCK_LSP_ROOT")
+	toURI := func(rel string) string {
+		abs := filepath.Join(repoRoot, rel)
+		return (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}).String()
+	}
+
+	r := bufio.NewReader(os.Stdin)
+	writeReply := func(v interface{}) {
+		data, _ := json.Marshal(v)
+		_, _ = fmt.Fprintf(os.Stdout, "Content-Length: %d\r\n\r\n%s", len(data), data)
+	}
+
+	for {
+		contentLength := -1
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if contentLength >= 0 {
+					break
+				}
+				continue
+			}
+			if idx := strings.IndexByte(trimmed, ':'); idx > 0 {
+				if strings.EqualFold(strings.TrimSpace(trimmed[:idx]), "Content-Length") {
+					contentLength, _ = strconv.Atoi(strings.TrimSpace(trimmed[idx+1:]))
+				}
+			}
+		}
+		body := make([]byte, contentLength)
+		if _, err := io.ReadFull(r, body); err != nil {
+			return
+		}
+		var msg struct {
+			ID     *json.RawMessage `json:"id"`
+			Method string           `json:"method"`
+			Params json.RawMessage  `json:"params"`
+		}
+		if err := json.Unmarshal(body, &msg); err != nil {
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			writeReply(map[string]interface{}{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result":  map[string]interface{}{"capabilities": map[string]interface{}{"hoverProvider": true}},
+			})
+		case "textDocument/hover":
+			writeReply(map[string]interface{}{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": map[string]interface{}{
+					"contents": map[string]string{
+						"kind":  "markdown",
+						"value": "```go\nfunc NewServer(repoRoot string, webFS embed.FS, defaultRef ...string) *Server\n```\nCreates the local code review HTTP server.",
+					},
+				},
+			})
+		case "textDocument/definition":
+			var p struct {
+				TextDocument struct {
+					URI string `json:"uri"`
+				} `json:"textDocument"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			target := "server/server.go"
+			targetLine := 22
+			if strings.HasSuffix(p.TextDocument.URI, "/server/server.go") {
+				target = "main.go"
+				targetLine = 40
+			}
+			writeReply(map[string]interface{}{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": []map[string]interface{}{
+					{
+						"uri": toURI(target),
+						"range": map[string]interface{}{
+							"start": map[string]int{"line": targetLine, "character": 5},
+							"end":   map[string]int{"line": targetLine, "character": 14},
+						},
+					},
+				},
+			})
+		case "textDocument/typeDefinition":
+			writeReply(map[string]interface{}{
+				"jsonrpc": "2.0",
+				"id":      msg.ID,
+				"result": []map[string]interface{}{
+					{
+						"uri": toURI("server/server.go"),
+						"range": map[string]interface{}{
+							"start": map[string]int{"line": 14, "character": 5},
+							"end":   map[string]int{"line": 14, "character": 11},
+						},
+					},
+					{
+						"uri": toURI("server/config.go"),
+						"range": map[string]interface{}{
+							"start": map[string]int{"line": 14, "character": 5},
+							"end":   map[string]int{"line": 14, "character": 14},
+						},
+					},
+				},
+			})
+		case "shutdown":
+			writeReply(map[string]interface{}{"jsonrpc": "2.0", "id": msg.ID, "result": nil})
+		case "exit":
+			return
+		}
+	}
 }
 
 func runTests(m *testing.M) int {
@@ -124,6 +250,7 @@ func startServer(t *testing.T, extraArgs ...string) (string, func()) {
 
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	cleanup := func() {
+		srv.Close()
 		_ = httpServer.Close()
 		_ = l.Close()
 	}
@@ -2663,5 +2790,221 @@ func TestSessionsMultiProjectListing(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	if count, err := otherCard.Count(); err != nil || count != 0 {
 		t.Errorf("Expected 0 other-project sessions after delete, got %d (err=%v)", count, err)
+	}
+}
+
+func startServerWithMockLSP(t *testing.T, extraArgs ...string) (string, func()) {
+	t.Helper()
+	execPath, err := os.Executable()
+	if err != nil {
+		execPath, _ = filepath.Abs(os.Args[0])
+	}
+	cfg := map[string]interface{}{
+		"servers": map[string]interface{}{
+			"go": map[string]interface{}{
+				"name":    "mock-gopls",
+				"command": execPath,
+				"args":    []string{},
+			},
+		},
+	}
+	cfgBytes, _ := json.Marshal(cfg)
+	t.Setenv("E2E_MOCK_LSP", "1")
+	t.Setenv("E2E_MOCK_LSP_ROOT", testRepoRoot)
+	t.Setenv("REVIEW_LSP_CONFIG", string(cfgBytes))
+	return startServer(t, extraArgs...)
+}
+
+func TestLSPStatusModal(t *testing.T) {
+	baseURL, cleanup := startServerWithMockLSP(t)
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+
+	lspBtn := page.Locator(".lsp-status-btn")
+	if err := lspBtn.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP button not visible: %v", err)
+	}
+	if err := lspBtn.Click(); err != nil {
+		t.Fatalf("Failed to click LSP button: %v", err)
+	}
+
+	modal := page.Locator(".lsp-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP modal did not open: %v", err)
+	}
+
+	modalText, err := modal.TextContent()
+	if err != nil {
+		t.Fatalf("Failed to read LSP modal text: %v", err)
+	}
+	for _, want := range []string{"Language Servers (LSP)", "mock-gopls", "Available", "Hover / type info", "Go to definition", "Type definition"} {
+		if !strings.Contains(modalText, want) {
+			t.Errorf("Expected LSP modal to contain %q, got:\n%s", want, modalText)
+		}
+	}
+
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Failed to press Escape: %v", err)
+	}
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("LSP modal did not close on Escape: %v", err)
+	}
+}
+
+func TestLSPHoverNeovimShortcutsAndGoToDefinition(t *testing.T) {
+	baseURL, cleanup := startServerWithMockLSP(t, "-codebase")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+
+	// Open main.go in codebase mode
+	mainGoRow := page.Locator(".tree-row.is-file[title='main.go']")
+	if err := mainGoRow.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("main.go row not visible: %v", err)
+	}
+	if err := mainGoRow.Click(); err != nil {
+		t.Fatalf("Failed to click main.go: %v", err)
+	}
+
+	firstCodeLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").Nth(2)
+	if err := firstCodeLine.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Code line in main.go not visible: %v", err)
+	}
+
+	// 1. Alt+Click opens LSP Inspector Popover with hover type info
+	if err := firstCodeLine.Click(playwright.LocatorClickOptions{
+		Modifiers: []playwright.KeyboardModifier{*playwright.KeyboardModifierAlt},
+	}); err != nil {
+		t.Fatalf("Alt+Click on code line failed: %v", err)
+	}
+
+	popover := page.Locator(".lsp-popover")
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP popover did not open on Alt+Click: %v", err)
+	}
+	if err := popover.Locator(".lsp-hover-content").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Hover content did not appear: %v", err)
+	}
+	hoverText, _ := popover.Locator(".lsp-hover-content").TextContent()
+	if !strings.Contains(hoverText, "func NewServer") {
+		t.Errorf("Expected hover text to contain 'func NewServer', got %q", hoverText)
+	}
+
+	// Escape closes the LSP popover
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Escape failed: %v", err)
+	}
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("LSP popover did not close on Escape: %v", err)
+	}
+
+	// 2. Neovim shortcut: hover over code line and press K
+	if err := firstCodeLine.Hover(); err != nil {
+		t.Fatalf("Hover over code line failed: %v", err)
+	}
+	if err := page.Keyboard().Press("Shift+KeyK"); err != nil {
+		t.Fatalf("Pressing K failed: %v", err)
+	}
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP popover did not open on K shortcut: %v", err)
+	}
+	if err := popover.Locator(".lsp-hover-content").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Hover content did not appear on K shortcut: %v", err)
+	}
+
+	// 3. Click "Go to Definition" button -> navigates to server/server.go
+	if err := popover.Locator(".lsp-goto-def-btn").Click(); err != nil {
+		t.Fatalf("Click Go to Definition failed: %v", err)
+	}
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Popover should close after single-location navigation: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		name, _ := page.Locator(".d2h-file-name").First().TextContent()
+		if strings.TrimSpace(name) == "server/server.go" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	activeName, _ := page.Locator(".d2h-file-name").First().TextContent()
+	if strings.TrimSpace(activeName) != "server/server.go" {
+		t.Fatalf("Expected navigation to server/server.go, got %q", activeName)
+	}
+
+	// 4. Neovim shortcut: hover over code line in server/server.go and press gd -> navigates back to main.go
+	srvLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").Nth(2)
+	if err := srvLine.Hover(); err != nil {
+		t.Fatalf("Hover over server/server.go line failed: %v", err)
+	}
+	if err := page.Keyboard().Press("g"); err != nil {
+		t.Fatalf("Pressing g failed: %v", err)
+	}
+	if err := page.Keyboard().Press("d"); err != nil {
+		t.Fatalf("Pressing d failed: %v", err)
+	}
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		name, _ := page.Locator(".d2h-file-name").First().TextContent()
+		if strings.TrimSpace(name) == "main.go" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	activeName, _ = page.Locator(".d2h-file-name").First().TextContent()
+	if strings.TrimSpace(activeName) != "main.go" {
+		t.Fatalf("Expected gd shortcut to navigate back to main.go, got %q", activeName)
+	}
+
+	// 5. Neovim shortcut: hover over code line and press gy -> multi-location type definition list
+	mainLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").Nth(2)
+	if err := mainLine.Hover(); err != nil {
+		t.Fatalf("Hover over main.go line failed: %v", err)
+	}
+	if err := page.Keyboard().Press("g"); err != nil {
+		t.Fatalf("Pressing g failed: %v", err)
+	}
+	if err := page.Keyboard().Press("y"); err != nil {
+		t.Fatalf("Pressing y failed: %v", err)
+	}
+
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected multi-location popover on gy shortcut: %v", err)
+	}
+	locItems := popover.Locator(".lsp-location-item")
+	if err := locItems.First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected location items in popover: %v", err)
+	}
+	locCount, _ := locItems.Count()
+	if locCount != 2 {
+		t.Errorf("Expected 2 type definition locations, got %d", locCount)
+	}
+
+	// Click second location (server/config.go) and verify navigation
+	if err := locItems.Nth(1).Click(); err != nil {
+		t.Fatalf("Failed to click second type definition location: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		name, _ := page.Locator(".d2h-file-name").First().TextContent()
+		if strings.TrimSpace(name) == "server/config.go" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	activeName, _ = page.Locator(".d2h-file-name").First().TextContent()
+	if strings.TrimSpace(activeName) != "server/config.go" {
+		t.Fatalf("Expected navigation to server/config.go, got %q", activeName)
 	}
 }
