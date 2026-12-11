@@ -2,9 +2,11 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -2272,5 +2274,169 @@ func TestStackedGitHubExpandButtons(t *testing.T) {
 	splitAfterUp, _ := page.Locator("tr.d2h-cntx-expanded").Count()
 	if splitAfterUp <= splitAfterDown {
 		t.Errorf("Expected split expand-up to insert context rows (afterDown=%d, afterUp=%d)", splitAfterDown, splitAfterUp)
+	}
+}
+
+func TestAgentHarnessChatE2E(t *testing.T) {
+	var receivedPrompt string
+	var receivedAuth string
+
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		receivedAuth = r.Header.Get("Authorization")
+		var payload struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if len(payload.Messages) > 0 {
+			receivedPrompt = payload.Messages[len(payload.Messages)-1].Content
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{
+					"message": map[string]string{
+						"role":    "assistant",
+						"content": "Looks good! Try this:\n```go\nreturn nil\n```",
+					},
+				},
+			},
+		})
+	}))
+	defer mockAPI.Close()
+
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+
+	page, err := browser.NewPage()
+	if err != nil {
+		t.Fatalf("Could not create page: %v", err)
+	}
+	defer page.Close()
+
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Could not goto %s: %v", baseURL, err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible,
+	}); err != nil {
+		t.Fatalf("Diff did not render: %v", err)
+	}
+
+	// Add a general review comment via API so we can test includeComments
+	commentReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/comments", strings.NewReader(`{"text":"Check error handling in README"}`))
+	commentReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(commentReq)
+	if err != nil {
+		t.Fatalf("Failed to seed comment: %v", err)
+	}
+	resp.Body.Close()
+
+	if _, err := page.Reload(); err != nil {
+		t.Fatalf("Reload failed: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible,
+	}); err != nil {
+		t.Fatalf("Diff did not render after reload: %v", err)
+	}
+
+	// Open Agent Chat modal
+	if err := page.Locator(".agent-chat-btn").Click(); err != nil {
+		t.Fatalf("Failed to click Agent button: %v", err)
+	}
+	modal := page.Locator(".agent-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Agent modal did not open: %v", err)
+	}
+
+	// Open Settings and configure OpenAI-compatible mock server
+	if err := modal.Locator(".agent-settings-toggle-btn").Click(); err != nil {
+		t.Fatalf("Failed to open agent settings: %v", err)
+	}
+	if _, err := modal.Locator(".agent-provider-select").SelectOption(playwright.SelectOptionValues{
+		Values: playwright.StringSlice("openai"),
+	}); err != nil {
+		t.Fatalf("Failed to select openai provider: %v", err)
+	}
+	if err := modal.Locator(".agent-model-input").Fill("gpt-4o-mock"); err != nil {
+		t.Fatalf("Failed to fill model: %v", err)
+	}
+	if err := modal.Locator(".agent-baseurl-input").Fill(mockAPI.URL); err != nil {
+		t.Fatalf("Failed to fill base URL: %v", err)
+	}
+	if err := modal.Locator(".agent-apikey-input").Fill("sk-e2e-secret"); err != nil {
+		t.Fatalf("Failed to fill API key: %v", err)
+	}
+	if err := modal.Locator(".agent-save-settings-btn").Click(); err != nil {
+		t.Fatalf("Failed to save settings: %v", err)
+	}
+
+	// Verify provider summary updated and settings collapsed
+	summaryText, err := modal.Locator(".agent-provider-pill").TextContent()
+	if err != nil {
+		t.Fatalf("Failed to read provider pill: %v", err)
+	}
+	if !strings.Contains(summaryText, "gpt-4o-mock") {
+		t.Errorf("Expected provider pill to contain gpt-4o-mock, got %q", summaryText)
+	}
+
+	// Send a message with includeComments enabled
+	if err := modal.Locator(".agent-message-input").Fill("Summarize the fix"); err != nil {
+		t.Fatalf("Failed to fill message input: %v", err)
+	}
+	if err := modal.Locator(".agent-send-btn").Click(); err != nil {
+		t.Fatalf("Failed to click Send: %v", err)
+	}
+
+	// Wait for assistant reply and verify code block rendered
+	assistantMsg := modal.Locator(".agent-message-assistant").First()
+	if err := assistantMsg.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Assistant message did not appear: %v", err)
+	}
+	replyText, err := assistantMsg.Locator(".agent-message-body").TextContent()
+	if err != nil {
+		t.Fatalf("Failed to read assistant reply: %v", err)
+	}
+	if !strings.Contains(replyText, "Looks good!") || !strings.Contains(replyText, "return nil") {
+		t.Errorf("Unexpected assistant reply text: %q", replyText)
+	}
+	codeBlocks, err := assistantMsg.Locator(".agent-code-block").Count()
+	if err != nil || codeBlocks != 1 {
+		t.Errorf("Expected 1 rendered code block in assistant message, got %d (err=%v)", codeBlocks, err)
+	}
+
+	if receivedAuth != "Bearer sk-e2e-secret" {
+		t.Errorf("Expected mock API to receive Bearer sk-e2e-secret, got %q", receivedAuth)
+	}
+	if !strings.Contains(receivedPrompt, "Check error handling in README") || !strings.Contains(receivedPrompt, "Summarize the fix") {
+		t.Errorf("Expected mock API prompt to contain review comment and user message, got %q", receivedPrompt)
+	}
+
+	// Clear chat and verify empty state
+	if err := modal.Locator(".agent-clear-btn").Click(); err != nil {
+		t.Fatalf("Failed to click Clear Chat: %v", err)
+	}
+	if err := modal.Locator(".modal-empty-state").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Expected empty state after clearing chat: %v", err)
+	}
+
+	// Close modal and confirm select count is back to normal (3 header selects)
+	if err := modal.Locator(".modal-close-btn").Click(); err != nil {
+		t.Fatalf("Failed to close modal: %v", err)
+	}
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Agent modal did not close: %v", err)
+	}
+	selectCount, err := page.Locator("select").Count()
+	if err != nil || selectCount != 3 {
+		t.Errorf("Expected 3 select elements when modal closed, got %d (err=%v)", selectCount, err)
 	}
 }
