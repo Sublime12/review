@@ -18,6 +18,7 @@ type Server struct {
 	defaultMode string
 	store       *CommentStore
 	agent       *AgentManager
+	sessions    *SessionStore
 	webFS       embed.FS
 }
 
@@ -26,13 +27,15 @@ func NewServer(repoRoot string, webFS embed.FS, defaultRef ...string) *Server {
 	if len(defaultRef) > 0 {
 		ref = defaultRef[0]
 	}
-	return &Server{
+	srv := &Server{
 		repoRoot:   repoRoot,
 		defaultRef: ref,
 		store:      NewCommentStore(),
 		agent:      NewAgentManager(repoRoot),
 		webFS:      webFS,
 	}
+	srv.initSessions()
+	return srv
 }
 
 func (s *Server) SetDefaultMode(mode string) {
@@ -55,6 +58,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agent/config", s.handleAgentConfig)
 	mux.HandleFunc("/api/agent/messages", s.handleAgentMessages)
 	mux.HandleFunc("/api/agent/send", s.handleAgentSend)
+	mux.HandleFunc("/api/sessions", s.handleSessions)
+	mux.HandleFunc("/api/sessions/activate", s.handleSessionActivate)
 
 	subFS, err := fs.Sub(s.webFS, "web")
 	if err != nil {
@@ -216,6 +221,7 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.store.AddOrUpdate(&c)
+		s.syncActiveSessionComments()
 		writeJSON(w, http.StatusOK, c)
 
 	case http.MethodDelete:
@@ -225,6 +231,7 @@ func (s *Server) handleComments(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.store.Delete(id)
+		s.syncActiveSessionComments()
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 
 	default:
@@ -267,6 +274,7 @@ func (s *Server) handleClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.Clear()
+	s.syncActiveSessionComments()
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 

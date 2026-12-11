@@ -69,6 +69,21 @@ func (s *CommentStore) Clear() {
 	s.comments = make(map[string]Comment)
 }
 
+func (s *CommentStore) ReplaceAll(comments []Comment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.comments = make(map[string]Comment, len(comments))
+	for _, c := range comments {
+		if c.ID == "" {
+			c.ID = fmt.Sprintf("%s:%d:%d", c.FilePath, c.Line, time.Now().UnixNano())
+		}
+		if c.CreatedAt.IsZero() {
+			c.CreatedAt = time.Now()
+		}
+		s.comments[c.ID] = c
+	}
+}
+
 func (s *CommentStore) sortedComments() []Comment {
 	list := make([]Comment, 0, len(s.comments))
 	for _, c := range s.comments {

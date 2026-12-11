@@ -58,6 +58,13 @@ function reviewApp() {
     agentSending: false,
     agentSavingConfig: false,
     agentError: '',
+    sessionsModalOpen: false,
+    sessions: [],
+    activeSessionId: '',
+    newSessionName: '',
+    renamingSessionId: null,
+    renamingSessionDraft: '',
+    inspectedSessionId: null,
     commentsModalFilter: 'all',
     commentsPromptPreview: false,
     promptPreviewText: '',
@@ -165,6 +172,14 @@ function reviewApp() {
       return `Anthropic · ${cfg.model || 'claude-sonnet-4-20250514'}`;
     },
 
+    get currentRepoSessions() {
+      return (this.sessions || []).filter(s => s.isCurrentRepo);
+    },
+
+    get otherRepoSessions() {
+      return (this.sessions || []).filter(s => !s.isCurrentRepo);
+    },
+
     async init() {
       if (this.initialized) return;
       this.initialized = true;
@@ -174,6 +189,7 @@ function reviewApp() {
       this.$watch('fileFilter', () => this.updateFileFilter());
       await this.loadConfig();
       await this.loadStatus();
+      await this.loadSessions(true);
       await this.loadComments();
       if (this.loadRequestId === 0) {
         await this.loadDiff();
@@ -193,6 +209,11 @@ function reviewApp() {
           if (this.agentModalOpen) {
             e.preventDefault();
             this.closeAgentModal();
+            return;
+          }
+          if (this.sessionsModalOpen && !this.renamingSessionId) {
+            e.preventDefault();
+            this.closeSessionsModal();
             return;
           }
           if (this.commentsModalOpen && !this.editingCommentId) {
@@ -667,6 +688,7 @@ function reviewApp() {
           if (label) label.classList.toggle('d2h-selected', isViewed);
           if (input) input.checked = isViewed;
         }
+        this.syncViewedFiles();
         if (isViewed) {
           const paths = this.visibleFilePaths;
           const idx = paths.indexOf(filePath);
@@ -708,6 +730,7 @@ function reviewApp() {
         this.scrollElementBelowHeader(fileEl, 'instant');
         this.activeFile = filePath;
       }
+      this.syncViewedFiles();
     },
 
     async scrollToFile(filePath) {
@@ -721,6 +744,7 @@ function reviewApp() {
         if (target.classList.contains('is-viewed') || target.querySelector('.d2h-d-none')) {
           this.applyFileCollapsedState(target, false);
           this.viewedFiles = { ...this.viewedFiles, [filePath]: false };
+          this.syncViewedFiles();
           this.scheduleSplitRowSync(target);
         }
         this.scrollSpyPausedUntil = Date.now() + 450;
@@ -1112,6 +1136,7 @@ function reviewApp() {
     applyRef() {
       this.ref = this.ref.trim();
       this.viewedFiles = {};
+      this.syncViewedFiles();
       this.loadDiff();
     },
 
@@ -1126,6 +1151,7 @@ function reviewApp() {
       this.userChangedDiffMode = true;
       this.diffMode = mode;
       this.viewedFiles = {};
+      this.syncViewedFiles();
       this.saveConfig();
       this.loadDiff();
     },
@@ -2265,6 +2291,224 @@ function reviewApp() {
       this.editingCommentId = null;
     },
 
+    applyViewedFilesFromList(list) {
+      const next = {};
+      for (const f of (list || [])) {
+        if (f) next[f] = true;
+      }
+      this.viewedFiles = next;
+    },
+
+    syncViewedFilesToDOM() {
+      const wrappers = document.querySelectorAll('#diff-viewer .d2h-file-wrapper');
+      wrappers.forEach(fileEl => {
+        const filePath = fileEl.getAttribute('data-file-path');
+        if (!filePath) return;
+        const isViewed = this.isFileViewed(filePath);
+        if (this.diffMode !== 'codebase') {
+          this.applyFileCollapsedState(fileEl, isViewed);
+        } else {
+          const label = fileEl.querySelector('.d2h-file-collapse');
+          const input = fileEl.querySelector('.d2h-file-collapse-input');
+          if (label) label.classList.toggle('d2h-selected', isViewed);
+          if (input) input.checked = isViewed;
+        }
+      });
+    },
+
+    async loadSessions(restoreViewed = false) {
+      try {
+        const res = await fetch('/api/sessions');
+        if (!res.ok) return;
+        const data = await res.json();
+        this.sessions = data.sessions || [];
+        this.activeSessionId = data.activeSessionId || '';
+        if (restoreViewed && this.activeSessionId) {
+          const active = this.sessions.find(s => s.id === this.activeSessionId);
+          if (active) {
+            this.applyViewedFilesFromList(active.viewedFiles);
+          }
+        }
+      } catch (err) {
+        console.error('Error loading sessions:', err);
+      }
+    },
+
+    async syncViewedFiles() {
+      if (!this.activeSessionId) return;
+      const viewedList = Object.keys(this.viewedFiles || {}).filter(k => this.viewedFiles[k]);
+      try {
+        await fetch('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: this.activeSessionId,
+            viewedFiles: viewedList,
+            mode: this.diffMode,
+            ref: this.ref
+          })
+        });
+      } catch (err) {
+        console.error('Error syncing viewed files:', err);
+      }
+    },
+
+    async openSessionsModal() {
+      this.sessionsModalOpen = true;
+      this.renamingSessionId = null;
+      this.renamingSessionDraft = '';
+      await this.loadSessions(false);
+    },
+
+    closeSessionsModal() {
+      this.sessionsModalOpen = false;
+      this.renamingSessionId = null;
+      this.renamingSessionDraft = '';
+      this.inspectedSessionId = null;
+    },
+
+    async createSession() {
+      const name = (this.newSessionName || '').trim();
+      try {
+        const res = await fetch('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name,
+            mode: this.diffMode,
+            ref: this.ref,
+            activate: true
+          })
+        });
+        if (!res.ok) {
+          this.showToast('Failed to create session');
+          return;
+        }
+        const data = await res.json();
+        this.activeSessionId = data.activeSessionId || (data.session && data.session.id) || '';
+        this.comments = [];
+        this.viewedFiles = {};
+        this.newSessionName = '';
+        this.renderExistingComments();
+        this.syncViewedFilesToDOM();
+        await this.loadSessions(false);
+        this.showToast(`Created session: ${(data.session && data.session.name) || 'New Session'}`);
+      } catch (err) {
+        console.error('Error creating session:', err);
+        this.showToast('Failed to create session');
+      }
+    },
+
+    async activateSession(id) {
+      if (!id || id === this.activeSessionId) return;
+      try {
+        const res = await fetch('/api/sessions/activate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        if (!res.ok) {
+          this.showToast('Failed to switch session');
+          return;
+        }
+        const data = await res.json();
+        const sess = data.session || {};
+        this.activeSessionId = data.activeSessionId || sess.id || id;
+        this.comments = sess.comments || [];
+        this.applyViewedFilesFromList(sess.viewedFiles);
+        this.renderExistingComments();
+        this.syncViewedFilesToDOM();
+        await this.loadSessions(false);
+        this.showToast(`Switched to session: ${sess.name || 'Session'}`);
+      } catch (err) {
+        console.error('Error activating session:', err);
+        this.showToast('Failed to switch session');
+      }
+    },
+
+    startRenameSession(session) {
+      this.renamingSessionId = session.id;
+      this.renamingSessionDraft = session.name || '';
+      this.$nextTick(() => {
+        const inp = document.querySelector('.session-rename-input');
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      });
+    },
+
+    cancelRenameSession() {
+      this.renamingSessionId = null;
+      this.renamingSessionDraft = '';
+    },
+
+    async submitRenameSession(id) {
+      const name = (this.renamingSessionDraft || '').trim();
+      if (!name) return;
+      try {
+        const res = await fetch('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, name })
+        });
+        if (res.ok) {
+          this.renamingSessionId = null;
+          this.renamingSessionDraft = '';
+          await this.loadSessions(false);
+          this.showToast('Session renamed');
+        }
+      } catch (err) {
+        console.error('Error renaming session:', err);
+        this.showToast('Failed to rename session');
+      }
+    },
+
+    async deleteSession(id) {
+      if (!id) return;
+      const wasActive = id === this.activeSessionId;
+      try {
+        const res = await fetch(`/api/sessions?id=${encodeURIComponent(id)}`, {
+          method: 'DELETE'
+        });
+        if (!res.ok) {
+          this.showToast('Failed to delete session');
+          return;
+        }
+        const data = await res.json();
+        if (this.inspectedSessionId === id) {
+          this.inspectedSessionId = null;
+        }
+        if (wasActive && data.session) {
+          this.activeSessionId = data.activeSessionId || data.session.id || '';
+          this.comments = data.session.comments || [];
+          this.applyViewedFilesFromList(data.session.viewedFiles);
+          this.renderExistingComments();
+          this.syncViewedFilesToDOM();
+        }
+        await this.loadSessions(false);
+        this.showToast('Session deleted');
+      } catch (err) {
+        console.error('Error deleting session:', err);
+        this.showToast('Failed to delete session');
+      }
+    },
+
+    toggleInspectSession(id) {
+      this.inspectedSessionId = this.inspectedSessionId === id ? null : id;
+    },
+
+    formatSessionTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+      if (diffSec < 60) return 'just now';
+      if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+      if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    },
+
     async refreshPromptPreview() {
       try {
         const res = await fetch('/api/export', {
@@ -2361,6 +2605,7 @@ function reviewApp() {
       if (fileEl.classList.contains('is-viewed') || fileEl.querySelector('.d2h-d-none')) {
         this.applyFileCollapsedState(fileEl, false);
         this.viewedFiles = { ...this.viewedFiles, [comment.filePath]: false };
+        this.syncViewedFiles();
         this.scheduleSplitRowSync(fileEl);
       }
 
