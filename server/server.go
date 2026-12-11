@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -95,11 +96,19 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	branch := git.GetCurrentBranch()
+	projectName := ""
+	if s.repoRoot != "" {
+		base := filepath.Base(filepath.Clean(s.repoRoot))
+		if base != "" && base != "." && base != string(filepath.Separator) {
+			projectName = base
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"repoRoot": s.repoRoot,
-		"branch":   branch,
-		"ref":      s.defaultRef,
-		"mode":     s.defaultMode,
+		"repoRoot":    s.repoRoot,
+		"projectName": projectName,
+		"branch":      branch,
+		"ref":         s.defaultRef,
+		"mode":        s.defaultMode,
 	})
 }
 

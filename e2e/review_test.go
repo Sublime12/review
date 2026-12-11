@@ -304,23 +304,25 @@ func TestDashboardLoad(t *testing.T) {
 		t.Fatalf("Failed to navigate to %s: %v", baseURL, err)
 	}
 
+	if err := page.Locator(".d2h-file-wrapper .d2h-file-name").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("File wrapper did not appear: %v", err)
+	}
+
+	expectedProject := filepath.Base(filepath.Clean(testRepoRoot))
+
 	title, err := page.Title()
-	if err != nil || !strings.Contains(title, "Local Code Review") {
-		t.Errorf("Unexpected title: %q", title)
+	if err != nil || !strings.Contains(title, expectedProject) || !strings.Contains(title, "Local Code Review") {
+		t.Errorf("Unexpected title: %q (expected to contain %q and 'Local Code Review')", title, expectedProject)
 	}
 
 	brand, err := page.TextContent(".brand h1")
-	if err != nil || !strings.Contains(brand, "Local Code Review") {
-		t.Errorf("Unexpected brand text: %q", brand)
+	if err != nil || strings.TrimSpace(brand) != expectedProject {
+		t.Errorf("Unexpected brand text: %q (expected %q)", strings.TrimSpace(brand), expectedProject)
 	}
 
 	branch, err := page.TextContent(".branch-badge")
 	if err != nil || strings.TrimSpace(branch) == "" {
 		t.Errorf("Branch badge is empty: %q", branch)
-	}
-
-	if err := page.Locator(".d2h-file-wrapper .d2h-file-name").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
-		t.Fatalf("File wrapper did not appear: %v", err)
 	}
 	fileNames, err := page.Locator(".d2h-file-wrapper .d2h-file-name").AllTextContents()
 	if err != nil || len(fileNames) == 0 {
@@ -2508,6 +2510,9 @@ func TestAgentHarnessChatE2E(t *testing.T) {
 	if err := modal.Locator(".agent-save-settings-btn").Click(); err != nil {
 		t.Fatalf("Failed to save settings: %v", err)
 	}
+	if err := modal.Locator(".agent-settings-panel").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Agent settings panel did not collapse after saving: %v", err)
+	}
 
 	// Verify provider summary updated and settings collapsed
 	summaryText, err := modal.Locator(".agent-provider-pill").TextContent()
@@ -3006,5 +3011,211 @@ func TestLSPHoverNeovimShortcutsAndGoToDefinition(t *testing.T) {
 	activeName, _ = page.Locator(".d2h-file-name").First().TextContent()
 	if strings.TrimSpace(activeName) != "server/config.go" {
 		t.Fatalf("Expected navigation to server/config.go, got %q", activeName)
+	}
+}
+
+func TestVisibleCodeCursorAndPeekDefinition(t *testing.T) {
+	baseURL, cleanup := startServerWithMockLSP(t, "-codebase")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+
+	mainGoRow := page.Locator(".tree-row.is-file[title='main.go']")
+	if err := mainGoRow.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("main.go row not visible: %v", err)
+	}
+	if err := mainGoRow.Click(); err != nil {
+		t.Fatalf("Failed to click main.go: %v", err)
+	}
+
+	// Verify dynamic project title and header branding
+	expectedProject := filepath.Base(filepath.Clean(testRepoRoot))
+	title, err := page.Title()
+	if err != nil || !strings.Contains(title, expectedProject) || !strings.Contains(title, "Local Code Review") {
+		t.Errorf("Expected title to contain %q and 'Local Code Review', got %q", expectedProject, title)
+	}
+	brand, err := page.TextContent(".brand h1")
+	if err != nil || strings.TrimSpace(brand) != expectedProject {
+		t.Errorf("Expected .brand h1 to be %q, got %q", expectedProject, strings.TrimSpace(brand))
+	}
+
+	// Click a code line (line 1: "package main") to place the visible code cursor
+	codeLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").First()
+	if err := codeLine.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("First code line not visible: %v", err)
+	}
+	if err := codeLine.Click(); err != nil {
+		t.Fatalf("Failed to click code line: %v", err)
+	}
+
+	marker := page.Locator("#diff-viewer .lsp-cursor-marker")
+	if err := marker.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Visible code cursor marker did not appear: %v", err)
+	}
+	cursorBar := page.Locator(".lsp-cursor-bar")
+	if err := cursorBar.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor status bar did not appear: %v", err)
+	}
+
+	getCursorPos := func() (int, int) {
+		t.Helper()
+		res, evalErr := page.Evaluate(`() => {
+			const c = window.Alpine.$data(document.querySelector('[x-data]')).codeCursor;
+			return c ? [c.line, c.character] : [-1, -1];
+		}`)
+		if evalErr != nil {
+			t.Fatalf("Failed to read codeCursor: %v", evalErr)
+		}
+		arr := res.([]interface{})
+		return int(toFloat64(arr[0])), int(toFloat64(arr[1]))
+	}
+
+	initLine, initChar := getCursorPos()
+	if initLine != 1 {
+		t.Fatalf("Expected cursor on line 1, got line %d", initLine)
+	}
+
+	// Move cursor with ArrowLeft / ArrowRight
+	if initChar > 0 {
+		if err := page.Keyboard().Press("ArrowLeft"); err != nil {
+			t.Fatalf("ArrowLeft failed: %v", err)
+		}
+		_, afterLeft := getCursorPos()
+		if afterLeft != initChar-1 {
+			t.Errorf("Expected ArrowLeft to move char from %d to %d, got %d", initChar, initChar-1, afterLeft)
+		}
+		if err := page.Keyboard().Press("ArrowRight"); err != nil {
+			t.Fatalf("ArrowRight failed: %v", err)
+		}
+		_, afterRight := getCursorPos()
+		if afterRight != initChar {
+			t.Errorf("Expected ArrowRight to move char back to %d, got %d", initChar, afterRight)
+		}
+	} else {
+		if err := page.Keyboard().Press("ArrowRight"); err != nil {
+			t.Fatalf("ArrowRight failed: %v", err)
+		}
+		_, afterRight := getCursorPos()
+		if afterRight != initChar+1 {
+			t.Errorf("Expected ArrowRight to move char from %d to %d, got %d", initChar, initChar+1, afterRight)
+		}
+		if err := page.Keyboard().Press("ArrowLeft"); err != nil {
+			t.Fatalf("ArrowLeft failed: %v", err)
+		}
+		_, afterLeft := getCursorPos()
+		if afterLeft != initChar {
+			t.Errorf("Expected ArrowLeft to move char back to %d, got %d", initChar, afterLeft)
+		}
+	}
+
+	// Move cursor down and up with ArrowDown / ArrowUp
+	if err := page.Keyboard().Press("ArrowDown"); err != nil {
+		t.Fatalf("ArrowDown failed: %v", err)
+	}
+	afterDownLine, _ := getCursorPos()
+	if afterDownLine != initLine+1 {
+		t.Errorf("Expected ArrowDown to move to line %d, got %d", initLine+1, afterDownLine)
+	}
+	if err := page.Keyboard().Press("ArrowUp"); err != nil {
+		t.Fatalf("ArrowUp failed: %v", err)
+	}
+	afterUpLine, _ := getCursorPos()
+	if afterUpLine != initLine {
+		t.Errorf("Expected ArrowUp to return to line %d, got %d", initLine, afterUpLine)
+	}
+
+	// K triggers hover at the visible cursor
+	if err := page.Keyboard().Press("Shift+KeyK"); err != nil {
+		t.Fatalf("Pressing K failed: %v", err)
+	}
+	popover := page.Locator(".lsp-popover")
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("LSP popover did not open on K: %v", err)
+	}
+	if err := popover.Locator(".lsp-hover-content").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Hover content did not appear on K: %v", err)
+	}
+
+	// First Escape closes LSP popover while keeping the visible code cursor active
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Escape failed: %v", err)
+	}
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("LSP popover did not close on Escape: %v", err)
+	}
+	if vis, _ := cursorBar.IsVisible(); !vis {
+		t.Errorf("Expected code cursor bar to remain visible after closing popover with Escape")
+	}
+
+	// gP peeks definition in the popover WITHOUT navigating away
+	if err := page.Keyboard().Press("g"); err != nil {
+		t.Fatalf("Pressing g failed: %v", err)
+	}
+	if err := page.Keyboard().Press("Shift+KeyP"); err != nil {
+		t.Fatalf("Pressing P failed: %v", err)
+	}
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Peek definition popover did not open on gP: %v", err)
+	}
+	locItem := popover.Locator(".lsp-location-item").First()
+	if err := locItem.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Peek definition location item did not appear: %v", err)
+	}
+	locText, _ := locItem.TextContent()
+	if !strings.Contains(locText, "server/server.go:23") {
+		t.Errorf("Expected peek definition to show server/server.go:23, got %q", locText)
+	}
+	stillActiveFile, _ := page.Locator(".d2h-file-name").First().TextContent()
+	if strings.TrimSpace(stillActiveFile) != "main.go" {
+		t.Errorf("Expected gP peek not to navigate away from main.go, got %q", stillActiveFile)
+	}
+
+	// Escape closes peek popover; gd jumps to server/server.go
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Escape failed: %v", err)
+	}
+	if err := popover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Peek popover did not close on Escape: %v", err)
+	}
+	if err := page.Keyboard().Press("g"); err != nil {
+		t.Fatalf("Pressing g failed: %v", err)
+	}
+	if err := page.Keyboard().Press("d"); err != nil {
+		t.Fatalf("Pressing d failed: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		name, _ := page.Locator(".d2h-file-name").First().TextContent()
+		if strings.TrimSpace(name) == "server/server.go" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	activeName, _ := page.Locator(".d2h-file-name").First().TextContent()
+	if strings.TrimSpace(activeName) != "server/server.go" {
+		t.Fatalf("Expected gd from cursor to navigate to server/server.go, got %q", activeName)
+	}
+
+	// Place cursor in server/server.go and verify Escape clears the cursor
+	srvCodeLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").First()
+	if err := srvCodeLine.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("server/server.go code line not visible: %v", err)
+	}
+	if err := srvCodeLine.Click(); err != nil {
+		t.Fatalf("Failed to click server/server.go code line: %v", err)
+	}
+	if err := cursorBar.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor bar did not appear in server/server.go: %v", err)
+	}
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Escape to clear cursor failed: %v", err)
+	}
+	if err := cursorBar.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Cursor bar did not hide on Escape: %v", err)
 	}
 }

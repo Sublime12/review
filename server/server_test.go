@@ -51,6 +51,10 @@ func TestCodebaseAndCommentEndpoints(t *testing.T) {
 	if statusResp["mode"] != "codebase" {
 		t.Errorf("Expected status mode 'codebase', got %v", statusResp["mode"])
 	}
+	wantProject := filepath.Base(filepath.Clean(tempDir))
+	if statusResp["projectName"] != wantProject {
+		t.Errorf("Expected status projectName %q, got %v", wantProject, statusResp["projectName"])
+	}
 
 	// /api/codebase/files should list both untracked non-ignored files
 	req = httptest.NewRequest(http.MethodGet, "/api/codebase/files", nil)

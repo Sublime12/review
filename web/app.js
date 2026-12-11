@@ -2,9 +2,13 @@ const EXPAND_DOWN_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="
 const EXPAND_UP_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.823 1.677 4.927 4.573A.25.25 0 0 0 5.104 5H7.25v3.236a.75.75 0 1 0 1.5 0V5h2.146a.25.25 0 0 0 .177-.427L8.177 1.677a.25.25 0 0 0-.354 0ZM13.75 11a.75.75 0 0 0 0 1.5h.5a.75.75 0 0 0 0-1.5h-.5Zm-3.75.75a.75.75 0 0 1 .75-.75h.5a.75.75 0 0 1 0 1.5h-.5a.75.75 0 0 1-.75-.75ZM7.75 11a.75.75 0 0 0 0 1.5h.5a.75.75 0 0 0 0-1.5h-.5ZM4 11.75a.75.75 0 0 1 .75-.75h.5a.75.75 0 0 1 0 1.5h-.5a.75.75 0 0 1-.75-.75ZM1.75 11a.75.75 0 0 0 0 1.5h.5a.75.75 0 0 0 0-1.5h-.5Z"/></svg>';
 
 function reviewApp() {
+  let activeCodeCursorRow = null;
+  let activeCodeCursorCtn = null;
+
   return {
     branch: 'HEAD',
     repoRoot: '',
+    projectName: '',
     ref: '',
     diffMode: 'all',
     viewMode: 'line-by-line',
@@ -73,6 +77,8 @@ function reviewApp() {
       servers: []
     },
     lspCursor: null,
+    codeCursor: null,
+    codeCursorDesiredCol: 0,
     lspPendingPrefix: '',
     lspPrefixTimer: null,
     lspPopover: {
@@ -279,11 +285,17 @@ function reviewApp() {
           }
           if (document.activeElement && document.activeElement.classList.contains('sidebar-filter-input')) {
             document.activeElement.blur();
+            return;
+          }
+          if (this.codeCursor) {
+            e.preventDefault();
+            this.clearCodeCursor();
           }
           return;
         }
 
         if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
         const target = e.target;
         const tag = target ? target.tagName : '';
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) {
@@ -294,17 +306,37 @@ function reviewApp() {
           this.clearLspPendingPrefix();
           if (e.key === 'd') {
             e.preventDefault();
-            this.triggerLspDefinitionFromCursor('definition');
+            this.triggerLspDefinitionFromCursor('definition', false);
+            return;
+          }
+          if (e.key === 'P') {
+            e.preventDefault();
+            this.triggerLspDefinitionFromCursor('definition', true);
             return;
           }
           if (e.key === 'y' || e.key === 'D') {
             e.preventDefault();
-            this.triggerLspDefinitionFromCursor('type-definition');
+            this.triggerLspDefinitionFromCursor('type-definition', false);
             return;
           }
         }
 
         switch (e.key) {
+          case 'ArrowLeft':
+          case 'ArrowRight':
+          case 'ArrowUp':
+          case 'ArrowDown':
+            if (this.codeCursor &&
+                !this.commentsModalOpen &&
+                !this.shortcutsModalOpen &&
+                !this.agentModalOpen &&
+                !this.sessionsModalOpen &&
+                !this.lspModalOpen) {
+              if (this.moveCodeCursor(e.key)) {
+                e.preventDefault();
+              }
+            }
+            break;
           case 'g':
             this.lspPendingPrefix = 'g';
             if (this.lspPrefixTimer) clearTimeout(this.lspPrefixTimer);
@@ -375,6 +407,9 @@ function reviewApp() {
       this.diffResizeObserver = new ResizeObserver(() => {
         if (this.viewMode === 'side-by-side' && this.diffMode !== 'codebase') {
           this.scheduleSplitRowSync();
+        }
+        if (this.codeCursor) {
+          this.repositionCodeCursorMarker();
         }
       });
       this.diffResizeObserver.observe(container);
@@ -877,12 +912,20 @@ function reviewApp() {
       return this.comments.filter(c => c.filePath === filePath).length;
     },
 
+    updatePageTitle() {
+      document.title = this.projectName
+        ? `${this.projectName} — Local Code Review`
+        : 'Local Code Review';
+    },
+
     async loadStatus() {
       try {
         const res = await fetch('/api/status');
         const data = await res.json();
         this.branch = data.branch || 'HEAD';
         this.repoRoot = data.repoRoot || '';
+        this.projectName = data.projectName || computeProjectName(this.repoRoot);
+        this.updatePageTitle();
         if (data.ref) {
           this.ref = data.ref;
         }
@@ -1110,6 +1153,7 @@ function reviewApp() {
       const container = document.getElementById('diff-viewer');
       if (!container) return;
 
+      this.clearCodeCursor();
       if (this.scrollObserver) {
         this.scrollObserver.disconnect();
       }
@@ -1249,6 +1293,7 @@ function reviewApp() {
       const container = document.getElementById('diff-viewer');
       if (!container) return;
 
+      this.clearCodeCursor();
       if (this.empty) {
         this.filesList = [];
         this.treeNodes = [];
@@ -3215,14 +3260,29 @@ function reviewApp() {
         viewer.addEventListener('mousemove', (e) => {
           const pos = this.extractCodePositionFromEvent(e);
           if (pos) {
-            this.lspCursor = pos;
+            this.lspCursor = {
+              file: pos.file,
+              line: pos.line,
+              character: pos.character,
+              symbol: pos.symbol,
+              x: pos.x,
+              y: pos.y
+            };
           }
         });
 
         viewer.addEventListener('click', (e) => {
           const pos = this.extractCodePositionFromEvent(e);
           if (pos) {
-            this.lspCursor = pos;
+            this.lspCursor = {
+              file: pos.file,
+              line: pos.line,
+              character: pos.character,
+              symbol: pos.symbol,
+              x: pos.x,
+              y: pos.y
+            };
+            this.setCodeCursor(pos.row, pos.codeCtn, pos.file, pos.line, pos.character);
           }
           if (!(e.altKey || e.ctrlKey || e.metaKey)) return;
           if (!pos) return;
@@ -3230,13 +3290,167 @@ function reviewApp() {
           e.stopPropagation();
           this.inspectSymbolAt(pos.file, pos.line, pos.character, pos.symbol, pos.x, pos.y);
         });
+
+        viewer.addEventListener('scroll', () => {
+          if (this.codeCursor) {
+            this.repositionCodeCursorMarker();
+          }
+        }, { capture: true, passive: true });
       }
+
+      window.addEventListener('resize', () => {
+        if (this.codeCursor) {
+          this.repositionCodeCursorMarker();
+        }
+      });
 
       document.addEventListener('click', (e) => {
         if (!this.lspPopover.open) return;
         if (e.target && e.target.closest && e.target.closest('.lsp-popover')) return;
         this.closeLspPopover();
       });
+    },
+
+    setCodeCursor(row, codeCtn, file, line, character, options = {}) {
+      if (!row || !codeCtn || !file || !line) return;
+      if (activeCodeCursorRow && activeCodeCursorRow !== row) {
+        activeCodeCursorRow.classList.remove('lsp-cursor-line');
+      }
+      const fullText = codeCtn.textContent || '';
+      const maxChar = fullText.length > 0 ? fullText.length - 1 : 0;
+      const clampedChar = Math.max(0, Math.min(maxChar, character || 0));
+      const symbol = extractIdentifierAt(fullText, clampedChar);
+
+      activeCodeCursorRow = row;
+      activeCodeCursorCtn = codeCtn;
+      row.classList.add('lsp-cursor-line');
+
+      if (!options.preserveDesiredCol) {
+        this.codeCursorDesiredCol = clampedChar;
+      }
+
+      this.codeCursor = {
+        file,
+        line,
+        character: clampedChar,
+        symbol
+      };
+
+      if (options.scrollIntoView) {
+        const rect = row.getBoundingClientRect();
+        const headerHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-header-height')) || 64;
+        const bottomMargin = 64;
+        if (rect.top < headerHeight + 8 || rect.bottom > (window.innerHeight - bottomMargin)) {
+          row.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+        }
+      }
+
+      this.repositionCodeCursorMarker();
+    },
+
+    clearCodeCursor() {
+      if (activeCodeCursorRow) {
+        activeCodeCursorRow.classList.remove('lsp-cursor-line');
+      }
+      const viewer = document.getElementById('diff-viewer');
+      if (viewer) {
+        viewer.querySelectorAll('tr.lsp-cursor-line').forEach(tr => tr.classList.remove('lsp-cursor-line'));
+        const marker = viewer.querySelector('.lsp-cursor-marker');
+        if (marker) marker.remove();
+      }
+      activeCodeCursorRow = null;
+      activeCodeCursorCtn = null;
+      this.codeCursor = null;
+      this.codeCursorDesiredCol = 0;
+    },
+
+    repositionCodeCursorMarker() {
+      const viewer = document.getElementById('diff-viewer');
+      if (!viewer) return;
+      let marker = viewer.querySelector('.lsp-cursor-marker');
+      if (!this.codeCursor || !activeCodeCursorCtn || !viewer.contains(activeCodeCursorCtn)) {
+        if (marker) marker.remove();
+        return;
+      }
+
+      const rect = getCharacterRect(activeCodeCursorCtn, this.codeCursor.character);
+      if (!rect) {
+        if (marker) marker.remove();
+        return;
+      }
+
+      if (!marker) {
+        marker = document.createElement('div');
+        marker.className = 'lsp-cursor-marker';
+        marker.setAttribute('aria-hidden', 'true');
+        const caret = document.createElement('span');
+        caret.className = 'lsp-cursor-caret';
+        marker.appendChild(caret);
+        viewer.appendChild(marker);
+      }
+
+      const viewerRect = viewer.getBoundingClientRect();
+      const left = Math.round(rect.left - viewerRect.left + viewer.scrollLeft);
+      const top = Math.round(rect.top - viewerRect.top + viewer.scrollTop);
+      const width = Math.max(8, Math.round(rect.width || 8));
+      const height = Math.max(16, Math.round(rect.height || 18));
+
+      marker.style.left = `${left}px`;
+      marker.style.top = `${top}px`;
+      marker.style.width = `${width}px`;
+      marker.style.height = `${height}px`;
+    },
+
+    moveCodeCursor(direction) {
+      if (!this.codeCursor || !activeCodeCursorRow || !activeCodeCursorCtn || !document.contains(activeCodeCursorRow)) {
+        return false;
+      }
+
+      if (direction === 'ArrowLeft') {
+        const nextChar = Math.max(0, this.codeCursor.character - 1);
+        this.setCodeCursor(activeCodeCursorRow, activeCodeCursorCtn, this.codeCursor.file, this.codeCursor.line, nextChar);
+        return true;
+      }
+
+      if (direction === 'ArrowRight') {
+        const text = activeCodeCursorCtn.textContent || '';
+        const maxChar = text.length > 0 ? text.length - 1 : 0;
+        const nextChar = Math.min(maxChar, this.codeCursor.character + 1);
+        this.setCodeCursor(activeCodeCursorRow, activeCodeCursorCtn, this.codeCursor.file, this.codeCursor.line, nextChar);
+        return true;
+      }
+
+      if (direction === 'ArrowUp' || direction === 'ArrowDown') {
+        const container = activeCodeCursorRow.closest('.d2h-file-side-diff') || activeCodeCursorRow.closest('.d2h-file-wrapper');
+        if (!container) return false;
+        const rows = Array.from(container.querySelectorAll('tr')).filter((tr) => {
+          if (tr.classList.contains('inline-comment-row') || tr.classList.contains('inline-comment-spacer-row')) {
+            return false;
+          }
+          const ctn = tr.querySelector('.d2h-code-line-ctn');
+          const lineCell = tr.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
+          return Boolean(ctn && extractLineNumber(lineCell));
+        });
+        const idx = rows.indexOf(activeCodeCursorRow);
+        if (idx === -1) return false;
+        const delta = direction === 'ArrowDown' ? 1 : -1;
+        const nextIdx = Math.max(0, Math.min(rows.length - 1, idx + delta));
+        const nextRow = rows[nextIdx];
+        const nextCtn = nextRow.querySelector('.d2h-code-line-ctn');
+        const nextLineCell = nextRow.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
+        const nextLine = extractLineNumber(nextLineCell);
+        if (!nextCtn || !nextLine) return false;
+        const nextText = nextCtn.textContent || '';
+        const nextMax = nextText.length > 0 ? nextText.length - 1 : 0;
+        const nextChar = Math.min(this.codeCursorDesiredCol, nextMax);
+        this.setCodeCursor(nextRow, nextCtn, this.codeCursor.file, nextLine, nextChar, {
+          preserveDesiredCol: true,
+          scrollIntoView: true
+        });
+        return true;
+      }
+
+      return false;
     },
 
     async loadLspStatus() {
@@ -3314,11 +3528,37 @@ function reviewApp() {
         character,
         symbol,
         x: e.clientX,
-        y: e.clientY
+        y: e.clientY,
+        row,
+        codeCtn
       };
     },
 
     getActiveLspTarget() {
+      if (this.codeCursor && this.codeCursor.file && this.codeCursor.line > 0) {
+        let x = Math.round((window.innerWidth || 1280) / 2);
+        let y = Math.round((window.innerHeight || 800) / 3);
+        const marker = document.querySelector('#diff-viewer .lsp-cursor-marker');
+        if (marker) {
+          const rect = marker.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) {
+            x = Math.round(rect.left);
+            y = Math.round(rect.bottom);
+          }
+        } else if (activeCodeCursorCtn && document.contains(activeCodeCursorCtn)) {
+          const rect = activeCodeCursorCtn.getBoundingClientRect();
+          x = Math.round(rect.left + 24);
+          y = Math.round(rect.bottom);
+        }
+        return {
+          file: this.codeCursor.file,
+          line: this.codeCursor.line,
+          character: this.codeCursor.character,
+          symbol: this.codeCursor.symbol,
+          x,
+          y
+        };
+      }
       if (this.lspCursor && this.lspCursor.file && this.lspCursor.line > 0) {
         return this.lspCursor;
       }
@@ -3338,22 +3578,23 @@ function reviewApp() {
     triggerLspHoverFromCursor() {
       const target = this.getActiveLspTarget();
       if (!target) {
-        this.showToast('Hover over a symbol in code and press K');
+        this.showToast('Click or hover over a symbol in code and press K');
         return;
       }
       this.inspectSymbolAt(target.file, target.line, target.character, target.symbol, target.x, target.y);
     },
 
-    async triggerLspDefinitionFromCursor(kind) {
+    async triggerLspDefinitionFromCursor(kind, peekOnly = false) {
       const target = this.getActiveLspTarget();
       if (!target) {
-        this.showToast(kind === 'type-definition' ? 'Hover over a symbol in code and press gy' : 'Hover over a symbol in code and press gd');
+        const hintKey = peekOnly ? 'gP' : (kind === 'type-definition' ? 'gy' : 'gd');
+        this.showToast(`Click or hover over a symbol in code and press ${hintKey}`);
         return;
       }
 
       const pos = this.clampPopoverPosition(target.x, target.y);
       const endpoint = kind === 'type-definition' ? '/api/lsp/type-definition' : '/api/lsp/definition';
-      const label = kind === 'type-definition' ? 'Type Definitions' : 'Definitions';
+      const label = peekOnly ? 'Peek Definition' : (kind === 'type-definition' ? 'Type Definitions' : 'Definitions');
 
       try {
         const res = await fetch(endpoint, {
@@ -3368,7 +3609,7 @@ function reviewApp() {
         const data = await res.json();
         const locs = Array.isArray(data.locations) ? data.locations : [];
 
-        if (locs.length === 1 && locs[0].inRepo) {
+        if (!peekOnly && locs.length === 1 && locs[0].inRepo) {
           this.closeLspPopover();
           await this.navigateToLspLocation(locs[0]);
           return;
@@ -3496,6 +3737,7 @@ function reviewApp() {
         return;
       }
       this.closeLspPopover();
+      this.clearCodeCursor();
 
       if (this.diffMode !== 'codebase') {
         const fileEl = document.querySelector(`[data-file-path="${CSS.escape(loc.file)}"]`);
@@ -3575,6 +3817,64 @@ function reviewApp() {
       return parts.join('');
     }
   };
+}
+
+function computeProjectName(repoRoot) {
+  if (!repoRoot) return '';
+  const cleaned = String(repoRoot).replace(/[\\/]+$/, '');
+  if (!cleaned) return '';
+  const parts = cleaned.split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function getCharacterRect(codeCtn, offset) {
+  if (!codeCtn) return null;
+  const walker = document.createTreeWalker(codeCtn, NodeFilter.SHOW_TEXT, null);
+  const textNodes = [];
+  let n = walker.nextNode();
+  while (n) {
+    if (n.nodeValue && n.nodeValue.length > 0) {
+      textNodes.push(n);
+    }
+    n = walker.nextNode();
+  }
+
+  if (textNodes.length > 0) {
+    let acc = 0;
+    for (let i = 0; i < textNodes.length; i++) {
+      const node = textNodes[i];
+      const len = node.nodeValue.length;
+      if (offset < acc + len) {
+        const localStart = Math.max(0, offset - acc);
+        const range = document.createRange();
+        range.setStart(node, localStart);
+        range.setEnd(node, Math.min(len, localStart + 1));
+        const rects = range.getClientRects();
+        const rect = rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+        if (rect && (rect.width > 0 || rect.height > 0)) {
+          return rect;
+        }
+      }
+      acc += len;
+    }
+
+    const lastNode = textNodes[textNodes.length - 1];
+    const range = document.createRange();
+    const lastLen = lastNode.nodeValue.length;
+    range.setStart(lastNode, Math.max(0, lastLen - 1));
+    range.setEnd(lastNode, lastLen);
+    const rects = range.getClientRects();
+    const rect = rects.length > 0 ? rects[rects.length - 1] : range.getBoundingClientRect();
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      return { left: rect.right, top: rect.top, width: 8, height: rect.height };
+    }
+  }
+
+  const ctnRect = codeCtn.getBoundingClientRect();
+  if (ctnRect && (ctnRect.width > 0 || ctnRect.height > 0)) {
+    return { left: ctnRect.left, top: ctnRect.top, width: 8, height: Math.max(16, ctnRect.height) };
+  }
+  return null;
 }
 
 function formatInlineMarkdown(text) {
