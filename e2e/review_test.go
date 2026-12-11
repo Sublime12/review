@@ -1465,6 +1465,8 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		{1440, 900},
 		{1280, 800},
 		{1024, 768},
+		{820, 900},
+		{640, 800},
 	}
 
 	for _, vp := range viewports {
@@ -1516,11 +1518,16 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 				}
 			}
 			const headerRect = header.getBoundingClientRect();
+			const cssHeaderH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--top-header-height')) || 0;
+			const sidebar = document.querySelector('.file-explorer-sidebar');
+			const sidebarPosition = sidebar ? getComputedStyle(sidebar).position : '';
 			return {
 				docScrollW: document.documentElement.scrollWidth,
 				viewportW: window.innerWidth,
 				headerHeight: headerRect.height,
 				headerBottom: headerRect.bottom,
+				cssHeaderH: cssHeaderH,
+				sidebarPosition: sidebarPosition,
 				outOfBounds: items.filter(it => it.left < -1 || it.right > window.innerWidth + 1 || it.bottom > headerRect.bottom + 1),
 				overlaps: overlaps,
 				tallItems: items.filter(it => it.height > 42)
@@ -1534,9 +1541,17 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		docScrollW := toFloat64(data["docScrollW"])
 		viewportW := toFloat64(data["viewportW"])
 		headerHeight := toFloat64(data["headerHeight"])
-		t.Logf("%dx%d: headerHeight=%.1fpx", vp.width, vp.height, headerHeight)
-		if vp.width >= 1440 && headerHeight > 52 {
+		cssHeaderH := toFloat64(data["cssHeaderH"])
+		sidebarPos, _ := data["sidebarPosition"].(string)
+		t.Logf("%dx%d: headerHeight=%.1fpx cssHeaderH=%.1fpx sidebarPos=%s", vp.width, vp.height, headerHeight, cssHeaderH, sidebarPos)
+		if vp.width >= 1280 && headerHeight > 52 {
 			t.Errorf("%dx%d: expected compact single-row desktop header (height <= 52px), got %.1fpx", vp.width, vp.height, headerHeight)
+		}
+		if cssHeaderH < headerHeight-1.5 || cssHeaderH > headerHeight+1.5 {
+			t.Errorf("%dx%d: --top-header-height (%.1fpx) out of sync with header height (%.1fpx)", vp.width, vp.height, cssHeaderH, headerHeight)
+		}
+		if vp.width < 768 && sidebarPos != "fixed" {
+			t.Errorf("%dx%d: expected overlay fixed sidebar on narrow viewport, got position=%q", vp.width, vp.height, sidebarPos)
 		}
 		if docScrollW > viewportW+1 {
 			t.Errorf("%dx%d: document overflows horizontally (scrollWidth=%v > innerWidth=%v)", vp.width, vp.height, docScrollW, viewportW)
@@ -1549,6 +1564,12 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		}
 		if tall, ok := data["tallItems"].([]interface{}); ok && len(tall) > 0 {
 			t.Errorf("%dx%d: header items unexpectedly wrapped multi-line inside control: %+v", vp.width, vp.height, tall)
+		}
+		for _, sel := range []string{"button:has-text('Save to .review.md')", "button:has-text('Copy for Agent')", ".sessions-btn", ".lsp-status-btn", ".all-comments-btn", ".agent-chat-btn"} {
+			vis, err := page.Locator(sel).IsVisible()
+			if err != nil || !vis {
+				t.Errorf("%dx%d: expected header control %q to remain visible (vis=%v, err=%v)", vp.width, vp.height, sel, vis, err)
+			}
 		}
 	}
 }

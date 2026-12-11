@@ -469,10 +469,16 @@ function reviewApp() {
       if (!header) return;
       const updateHeight = () => {
         const h = header.getBoundingClientRect().height || header.offsetHeight;
-        document.documentElement.style.setProperty('--top-header-height', `${h}px`);
+        if (h > 0) {
+          document.documentElement.style.setProperty('--top-header-height', `${h}px`);
+        }
       };
-      updateHeight();
-      window.addEventListener('resize', updateHeight);
+      const scheduleUpdate = () => {
+        updateHeight();
+        requestAnimationFrame(updateHeight);
+      };
+      scheduleUpdate();
+      window.addEventListener('resize', scheduleUpdate);
       if (typeof ResizeObserver !== 'undefined') {
         const ro = new ResizeObserver(updateHeight);
         ro.observe(header);

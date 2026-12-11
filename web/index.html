@@ -116,29 +116,32 @@
 
       <div class="header-actions">
         <div class="header-utility-strip">
-          <button type="button" class="btn-ghost sessions-btn" @click="openSessionsModal()" title="Manage saved review sessions">
+          <button type="button" class="btn-ghost sessions-btn" @click="openSessionsModal()" title="Manage saved review sessions" aria-label="Manage saved review sessions">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M1 3.5C1 2.119 4.134 1 8 1s7 1.119 7 2.5v9c0 1.381-3.134 2.5-7 2.5s-7-1.119-7-2.5v-9ZM2.5 5.447V8c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V5.447C12.238 6.135 10.25 6.5 8 6.5s-4.238-.365-5.5-1.053Zm0 4.5V12.5c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V9.947C12.238 10.635 10.25 11 8 11s-4.238-.365-5.5-1.053ZM8 5c3.038 0 5.5-.948 5.5-1.5S11.038 2 8 2 2.5 2.948 2.5 3.5 4.962 5 8 5Z"/>
             </svg>
-            <span>Sessions</span>
+            <span class="btn-label">Sessions</span>
           </button>
 
-          <button type="button" class="btn-ghost lsp-status-btn" @click="openLspModal()" :title="lspStatusTitle">
+          <button type="button" class="btn-ghost lsp-status-btn" @click="openLspModal()" :title="lspStatusTitle" :aria-label="lspStatusTitle || 'LSP status'">
             <span class="lsp-dot" :class="{ 'is-running': lspRunningCount > 0, 'is-starting': lspRunningCount === 0 && lspStartingCount > 0, 'is-ready': lspRunningCount === 0 && lspStartingCount === 0 && lspAvailableCount > 0 }"></span>
-            <span>LSP</span>
+            <span class="btn-label">LSP</span>
             <span class="lsp-running-badge" x-show="lspRunningCount > 0" x-text="lspRunningCount"></span>
           </button>
 
-          <button type="button" class="btn-ghost all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
-            <span>Comments</span>
+          <button type="button" class="btn-ghost all-comments-btn" @click="openCommentsModal()" title="View all comments (c)" aria-label="View all comments">
+            <svg class="comments-btn-icon" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v7.5A1.75 1.75 0 0 1 13.25 12H9.06l-2.573 2.573A1.458 1.458 0 0 1 4 13.543V12H2.75A1.75 1.75 0 0 1 1 10.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h4.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"/>
+            </svg>
+            <span class="btn-label">Comments</span>
             <span class="comments-count-pill" :class="{ 'has-items': comments.length > 0 }" x-text="comments.length"></span>
           </button>
 
-          <button type="button" class="btn-ghost agent-chat-btn" @click="openAgentModal()" title="Chat directly with configured AI agent">
+          <button type="button" class="btn-ghost agent-chat-btn" @click="openAgentModal()" title="Chat directly with configured AI agent" aria-label="Chat directly with configured AI agent">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M1.75 1h12.5c.966 0 1.75.784 1.75 1.75v8.5A1.75 1.75 0 0 1 14.25 13H8.061l-2.574 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25v-8.5C0 1.784.784 1 1.75 1ZM1.5 2.75v8.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75a.25.25 0 0 0-.25.25Z"/>
             </svg>
-            <span>Agent</span>
+            <span class="btn-label">Agent</span>
           </button>
 
           <button type="button" class="btn-ghost btn-icon shortcuts-help-btn" @click="shortcutsModalOpen = !shortcutsModalOpen" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
@@ -150,11 +153,11 @@
 
         <div class="header-export-actions">
           <button type="button" class="btn btn-secondary save-review-btn" @click="saveToFile()" title="Write comments to .review.md in repository root">
-            Save to .review.md
+            Save<span class="export-btn-suffix"> to .review.md</span>
           </button>
 
           <button type="button" class="btn btn-primary copy-prompt-btn" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
-            Copy for Agent
+            Copy<span class="export-btn-suffix"> for Agent</span>
             <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
           </button>
         </div>
@@ -163,6 +166,12 @@
   </header>
 
   <main class="main-container">
+    <div class="sidebar-mobile-backdrop"
+         x-show="sidebarOpen"
+         @click="toggleSidebar()"
+         aria-hidden="true"
+         x-cloak></div>
+
     <aside class="file-explorer-sidebar"
            x-show="sidebarOpen"
            :style="'width: ' + sidebarWidth + 'px; min-width: ' + sidebarWidth + 'px; max-width: ' + sidebarWidth + 'px;'"
