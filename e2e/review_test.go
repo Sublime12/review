@@ -1350,7 +1350,7 @@ func TestCodebaseReviewModeAndArchitectureComments(t *testing.T) {
 	}
 
 	// Save to .review.md and verify formatted prompt contents
-	if err := page.Locator(".btn-blue").Click(); err != nil {
+	if err := page.Locator("button:has-text('Save to .review.md')").Click(); err != nil {
 		t.Fatalf("Failed to click Save to .review.md: %v", err)
 	}
 	if err := page.Locator(".toast:has-text('Saved review to .review.md')").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
@@ -1476,14 +1476,15 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		res, err := page.Evaluate(`() => {
 			const header = document.querySelector('.top-header');
 			const selectors = [
+				'.brand > .sidebar-toggle-btn',
 				'.brand > h1',
 				'.brand > .branch-badge',
 				'.brand > .lines-summary-badge',
-				'.header-controls .sidebar-toggle-btn',
-				'.header-controls .control-group',
-				'.header-controls .ref-input',
-				'.header-controls .header-actions > button',
-				'.header-controls > button:not(.sidebar-toggle-btn)'
+				'.header-controls .diff-controls-cluster > select',
+				'.header-controls .diff-controls-cluster > input',
+				'.header-controls .diff-controls-cluster > button',
+				'.header-controls .header-utility-strip > button',
+				'.header-controls .header-export-actions > button'
 			];
 			const items = [];
 			for (const sel of selectors) {
@@ -1514,11 +1515,13 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 					}
 				}
 			}
+			const headerRect = header.getBoundingClientRect();
 			return {
 				docScrollW: document.documentElement.scrollWidth,
 				viewportW: window.innerWidth,
-				headerBottom: header.getBoundingClientRect().bottom,
-				outOfBounds: items.filter(it => it.left < -1 || it.right > window.innerWidth + 1 || it.bottom > header.getBoundingClientRect().bottom + 1),
+				headerHeight: headerRect.height,
+				headerBottom: headerRect.bottom,
+				outOfBounds: items.filter(it => it.left < -1 || it.right > window.innerWidth + 1 || it.bottom > headerRect.bottom + 1),
 				overlaps: overlaps,
 				tallItems: items.filter(it => it.height > 42)
 			};
@@ -1530,6 +1533,11 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		data := res.(map[string]interface{})
 		docScrollW := toFloat64(data["docScrollW"])
 		viewportW := toFloat64(data["viewportW"])
+		headerHeight := toFloat64(data["headerHeight"])
+		t.Logf("%dx%d: headerHeight=%.1fpx", vp.width, vp.height, headerHeight)
+		if vp.width >= 1440 && headerHeight > 52 {
+			t.Errorf("%dx%d: expected compact single-row desktop header (height <= 52px), got %.1fpx", vp.width, vp.height, headerHeight)
+		}
 		if docScrollW > viewportW+1 {
 			t.Errorf("%dx%d: document overflows horizontally (scrollWidth=%v > innerWidth=%v)", vp.width, vp.height, docScrollW, viewportW)
 		}

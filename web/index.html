@@ -16,10 +16,20 @@
 
   <header class="top-header">
     <div class="brand">
+      <button type="button"
+              class="btn-ghost btn-icon sidebar-toggle-btn"
+              @click="toggleSidebar()"
+              :class="{ 'active': sidebarOpen }"
+              :title="sidebarOpen ? 'Hide file tree' : 'Show file tree'"
+              :aria-label="sidebarOpen ? 'Hide file tree' : 'Show file tree'">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 13.25 15H2.75A1.75 1.75 0 0 1 1 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .066.026.13.073.177l.177.073h3.5V2.5Zm5 0v11h5.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25Z"/>
+        </svg>
+      </button>
       <h1 x-text="projectName || 'Local Code Review'" :title="repoRoot ? (projectName + ' — ' + repoRoot) : 'Local Code Review'">Local Code Review</h1>
-      <span class="branch-badge" x-text="branch"></span>
-      <span class="branch-badge ref-badge" x-show="ref && diffMode !== 'codebase'" x-text="'ref: ' + ref" x-cloak></span>
-      <span class="lines-summary-badge" x-show="!loading && filesList.length > 0" x-cloak>
+      <span class="branch-badge" x-text="branch" :title="branch"></span>
+      <span class="branch-badge ref-badge" x-show="ref && diffMode !== 'codebase'" x-text="'ref: ' + ref" :title="'Comparing against ' + ref" x-cloak></span>
+      <span class="lines-summary-badge" x-show="!loading && filesList.length > 0 && !sidebarOpen" x-cloak>
         <template x-if="diffMode !== 'codebase'">
           <span class="lines-summary-inner">
             <span class="diff-stat-add" x-text="'+' + totalAddedLines.toLocaleString()"></span>
@@ -27,51 +37,51 @@
           </span>
         </template>
         <template x-if="diffMode === 'codebase'">
-          <span class="lines-summary-muted" x-text="codebaseTotalLines.toLocaleString() + ' total lines'"></span>
+          <span class="lines-summary-muted" x-text="codebaseTotalLines.toLocaleString() + ' lines'"></span>
         </template>
       </span>
     </div>
 
     <div class="header-controls">
-      <button class="btn btn-secondary sidebar-toggle-btn" @click="toggleSidebar()" :class="{ 'active': sidebarOpen }" :title="sidebarOpen ? 'Hide file tree' : 'Show file tree'">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
-          <path d="M1 2.75C1 1.784 1.784 1 2.75 1h10.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 13.25 15H2.75A1.75 1.75 0 0 1 1 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .066.026.13.073.177l.177.073h3.5V2.5Zm5 0v11h5.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25Z"/>
-        </svg>
-        <span>Files</span>
-        <span class="files-badge" x-text="filesList.length"></span>
-      </button>
-
-      <div class="control-group">
-        <label>Mode:</label>
-        <select class="select-input mode-select" x-model="diffMode" @change="switchDiffMode($event.target.value)">
+      <div class="diff-controls-cluster">
+        <select class="select-input select-compact mode-select"
+                aria-label="Diff mode"
+                title="Diff scope"
+                x-model="diffMode"
+                @change="switchDiffMode($event.target.value)">
           <option value="all">Uncommitted</option>
           <option value="unstaged">Unstaged</option>
           <option value="staged">Staged</option>
           <option value="branch">Compare Ref</option>
           <option value="codebase">Full Codebase</option>
         </select>
-      </div>
 
-      <input type="text"
-             class="select-input ref-input"
-             placeholder="Ref (e.g. main)"
-             title="Git ref or branch to compare against"
-             x-show="diffMode !== 'codebase'"
-             x-model="ref"
-             @change="applyRef()"
-             @keydown.enter="applyRef()">
+        <input type="text"
+               class="select-input select-compact ref-input"
+               placeholder="Ref..."
+               aria-label="Compare git ref"
+               title="Git ref or branch to compare against (e.g. main)"
+               x-show="diffMode !== 'codebase'"
+               x-model="ref"
+               @change="applyRef()"
+               @keydown.enter="applyRef()">
 
-      <div class="control-group" x-show="diffMode !== 'codebase'">
-        <label>View:</label>
-        <select class="select-input" x-model="viewMode" @change="switchView($event.target.value)">
+        <select class="select-input select-compact view-select"
+                aria-label="Diff view mode"
+                title="Diff view mode"
+                x-show="diffMode !== 'codebase'"
+                x-model="viewMode"
+                @change="switchView($event.target.value)">
           <option value="line-by-line">Unified</option>
           <option value="side-by-side">Split</option>
         </select>
-      </div>
 
-      <div class="control-group" x-show="diffMode !== 'codebase'">
-        <label>Context:</label>
-        <select class="select-input context-select" x-model.number="contextLines" @change="switchContextLines($event.target.value)">
+        <select class="select-input select-compact context-select"
+                aria-label="Context lines"
+                title="Lines of context around changes"
+                x-show="diffMode !== 'codebase'"
+                x-model.number="contextLines"
+                @change="switchContextLines($event.target.value)">
           <option value="3">3 lines</option>
           <option value="10">10 lines</option>
           <option value="25">25 lines</option>
@@ -79,61 +89,75 @@
           <option value="100">100 lines</option>
           <option value="100000">Full file</option>
         </select>
+
+        <button type="button"
+                class="btn-ghost btn-icon wrap-toggle-btn"
+                :class="{ 'active': wrapLines }"
+                @click="toggleWrapLines()"
+                title="Toggle line wrapping (w)"
+                aria-label="Toggle line wrapping">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M1.75 3a.75.75 0 0 0 0 1.5h12.5a.75.75 0 0 0 0-1.5H1.75Zm0 4a.75.75 0 0 0 0 1.5h9.5a1.5 1.5 0 1 1 0 3H9.56l.97-.97a.749.749 0 0 0-.326-1.275.749.749 0 0 0-.734.215l-2.25 2.25a.75.75 0 0 0 0 1.06l2.25 2.25a.749.749 0 0 0 1.275-.326.749.749 0 0 0-.215-.734L9.56 13h1.69a3 3 0 1 0 0-6h-9.5Zm0 4a.75.75 0 0 0 0 1.5h3.5a.75.75 0 0 0 0-1.5h-3.5Z"/>
+          </svg>
+        </button>
+
+        <button type="button"
+                class="btn-ghost btn-icon refresh-btn"
+                @click="loadDiff()"
+                :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'"
+                aria-label="Refresh">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .656-.834ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204A.25.25 0 0 1 4.896 6H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"/>
+          </svg>
+        </button>
       </div>
 
-      <button type="button"
-              class="btn btn-secondary wrap-toggle-btn"
-              :class="{ 'active': wrapLines }"
-              @click="toggleWrapLines()"
-              title="Toggle line wrapping (w)">
-        Wrap
-      </button>
+      <span class="header-divider" aria-hidden="true"></span>
 
       <div class="header-actions">
-        <button type="button" class="btn btn-secondary" @click="loadDiff()" :title="diffMode === 'codebase' ? 'Reload Codebase Files' : 'Reload Git Diff'">
-          Refresh
-        </button>
+        <div class="header-utility-strip">
+          <button type="button" class="btn-ghost sessions-btn" @click="openSessionsModal()" title="Manage saved review sessions">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M1 3.5C1 2.119 4.134 1 8 1s7 1.119 7 2.5v9c0 1.381-3.134 2.5-7 2.5s-7-1.119-7-2.5v-9ZM2.5 5.447V8c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V5.447C12.238 6.135 10.25 6.5 8 6.5s-4.238-.365-5.5-1.053Zm0 4.5V12.5c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V9.947C12.238 10.635 10.25 11 8 11s-4.238-.365-5.5-1.053ZM8 5c3.038 0 5.5-.948 5.5-1.5S11.038 2 8 2 2.5 2.948 2.5 3.5 4.962 5 8 5Z"/>
+            </svg>
+            <span>Sessions</span>
+          </button>
 
-        <button type="button" class="btn btn-secondary sessions-btn" @click="openSessionsModal()" title="Manage saved review sessions">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M1 3.5C1 2.119 4.134 1 8 1s7 1.119 7 2.5v9c0 1.381-3.134 2.5-7 2.5s-7-1.119-7-2.5v-9ZM2.5 5.447V8c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V5.447C12.238 6.135 10.25 6.5 8 6.5s-4.238-.365-5.5-1.053Zm0 4.5V12.5c0 .552 2.462 1.5 5.5 1.5s5.5-.948 5.5-1.5V9.947C12.238 10.635 10.25 11 8 11s-4.238-.365-5.5-1.053ZM8 5c3.038 0 5.5-.948 5.5-1.5S11.038 2 8 2 2.5 2.948 2.5 3.5 4.962 5 8 5Z"/>
-          </svg>
-          <span>Sessions</span>
-        </button>
+          <button type="button" class="btn-ghost lsp-status-btn" @click="openLspModal()" :title="lspStatusTitle">
+            <span class="lsp-dot" :class="{ 'is-running': lspRunningCount > 0, 'is-starting': lspRunningCount === 0 && lspStartingCount > 0, 'is-ready': lspRunningCount === 0 && lspStartingCount === 0 && lspAvailableCount > 0 }"></span>
+            <span>LSP</span>
+            <span class="lsp-running-badge" x-show="lspRunningCount > 0" x-text="lspRunningCount"></span>
+          </button>
 
-        <button type="button" class="btn btn-secondary lsp-status-btn" @click="openLspModal()" :title="lspStatusTitle">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M4.72 3.22a.75.75 0 0 1 1.06 1.06L2.06 8l3.72 3.72a.75.75 0 1 1-1.06 1.06L.47 8.53a.75.75 0 0 1 0-1.06l4.25-4.25Zm6.56 0a.75.75 0 1 0-1.06 1.06L13.94 8l-3.72 3.72a.75.75 0 1 0 1.06 1.06l4.25-4.25a.75.75 0 0 0 0-1.06l-4.25-4.25Z"/>
-          </svg>
-          <span>LSP</span>
-          <span class="lsp-dot" :class="{ 'is-running': lspRunningCount > 0, 'is-starting': lspRunningCount === 0 && lspStartingCount > 0, 'is-ready': lspRunningCount === 0 && lspStartingCount === 0 && lspAvailableCount > 0 }"></span>
-          <span class="lsp-running-badge" x-show="lspRunningCount > 0" x-text="lspRunningCount"></span>
-        </button>
+          <button type="button" class="btn-ghost all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
+            <span>Comments</span>
+            <span class="comments-count-pill" :class="{ 'has-items': comments.length > 0 }" x-text="comments.length"></span>
+          </button>
 
-        <button type="button" class="btn btn-secondary all-comments-btn" @click="openCommentsModal()" title="View all comments (c)">
-          <span>Comments</span>
-          <span class="comments-count-pill" x-text="comments.length"></span>
-        </button>
+          <button type="button" class="btn-ghost agent-chat-btn" @click="openAgentModal()" title="Chat directly with configured AI agent">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M1.75 1h12.5c.966 0 1.75.784 1.75 1.75v8.5A1.75 1.75 0 0 1 14.25 13H8.061l-2.574 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25v-8.5C0 1.784.784 1 1.75 1ZM1.5 2.75v8.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75a.25.25 0 0 0-.25.25Z"/>
+            </svg>
+            <span>Agent</span>
+          </button>
 
-        <button type="button" class="btn btn-secondary agent-chat-btn" @click="openAgentModal()" title="Chat directly with configured AI agent">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M1.75 1h12.5c.966 0 1.75.784 1.75 1.75v8.5A1.75 1.75 0 0 1 14.25 13H8.061l-2.574 2.573A1.458 1.458 0 0 1 3 14.543V13H1.75A1.75 1.75 0 0 1 0 11.25v-8.5C0 1.784.784 1 1.75 1ZM1.5 2.75v8.5c0 .138.112.25.25.25h2a.75.75 0 0 1 .75.75v2.19l2.72-2.72a.749.749 0 0 1 .53-.22h6.5a.25.25 0 0 0 .25-.25v-8.5a.25.25 0 0 0-.25-.25H1.75a.25.25 0 0 0-.25.25Z"/>
-          </svg>
-          <span>Agent</span>
-        </button>
+          <button type="button" class="btn-ghost btn-icon shortcuts-help-btn" @click="shortcutsModalOpen = !shortcutsModalOpen" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+            ?
+          </button>
+        </div>
 
-        <button type="button" class="btn btn-blue" @click="saveToFile()" title="Write comments to .review.md in repository root">
-          Save to .review.md
-        </button>
+        <span class="header-divider" aria-hidden="true"></span>
 
-        <button type="button" class="btn btn-primary" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
-          Copy for Agent
-          <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
-        </button>
+        <div class="header-export-actions">
+          <button type="button" class="btn btn-secondary save-review-btn" @click="saveToFile()" title="Write comments to .review.md in repository root">
+            Save to .review.md
+          </button>
 
-        <button type="button" class="btn btn-secondary shortcuts-help-btn" @click="shortcutsModalOpen = !shortcutsModalOpen" title="Keyboard shortcuts (?)">
-          ?
-        </button>
+          <button type="button" class="btn btn-primary copy-prompt-btn" @click="copyPrompt()" title="Copy formatted comments for AI Agent">
+            Copy for Agent
+            <span class="badge" x-show="comments.length > 0" x-text="comments.length"></span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
@@ -1011,21 +1035,15 @@
     </div>
   </template>
 
-  <div class="lsp-cursor-bar" x-show="codeCursor !== null" x-cloak role="status" aria-live="polite">
+  <div class="lsp-cursor-bar" x-show="codeCursor !== null" x-cloak role="status" aria-live="polite" title="K: hover · gd: definition · gP: peek · gy: type · Arrows: move · Esc: clear">
     <div class="lsp-cursor-bar-loc">
       <span class="lsp-cursor-bar-pos" x-text="codeCursor ? (codeCursor.file + ':' + codeCursor.line + ':' + (codeCursor.character + 1)) : ''"></span>
       <template x-if="codeCursor && codeCursor.symbol">
         <span class="lsp-cursor-bar-symbol" x-text="'· ' + codeCursor.symbol"></span>
       </template>
     </div>
-    <div class="lsp-cursor-bar-hints">
-      <span><kbd>K</kbd> hover</span>
-      <span><kbd>gd</kbd> def</span>
-      <span><kbd>gP</kbd> peek</span>
-      <span><kbd>gy</kbd> type</span>
-      <span><kbd>Arrows</kbd> move</span>
-      <span><kbd>Esc</kbd> clear</span>
-    </div>
+    <span class="lsp-cursor-bar-sep" aria-hidden="true"></span>
+    <span class="lsp-cursor-bar-hints">K · gd · gP · gy</span>
     <button type="button" class="icon-btn lsp-cursor-bar-close" @click="clearCodeCursor()" title="Clear code cursor (Esc)">&times;</button>
   </div>
 
