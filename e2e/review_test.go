@@ -3025,12 +3025,20 @@ func TestLSPHoverNeovimShortcutsAndGoToDefinition(t *testing.T) {
 	if strings.TrimSpace(activeName) != "server/server.go" {
 		t.Fatalf("Expected navigation to server/server.go, got %q", activeName)
 	}
-
-	// 4. Neovim shortcut: hover over code line in server/server.go and press gd -> navigates back to main.go
-	srvLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").Nth(2)
-	if err := srvLine.Hover(); err != nil {
-		t.Fatalf("Hover over server/server.go line failed: %v", err)
+	cursorMarker := page.Locator("#diff-viewer .lsp-cursor-marker")
+	if err := cursorMarker.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor marker did not appear after Go to Definition: %v", err)
 	}
+	cursorBarPos := page.Locator(".lsp-cursor-bar .lsp-cursor-bar-pos")
+	if err := cursorBarPos.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor bar position did not appear after Go to Definition: %v", err)
+	}
+	posText, _ := cursorBarPos.TextContent()
+	if strings.TrimSpace(posText) != "server/server.go:23:6" {
+		t.Errorf("Expected cursor bar position 'server/server.go:23:6', got %q", strings.TrimSpace(posText))
+	}
+
+	// 4. Neovim shortcut: press gd from the placed cursor in server/server.go -> navigates back to main.go
 	if err := page.Keyboard().Press("g"); err != nil {
 		t.Fatalf("Pressing g failed: %v", err)
 	}
@@ -3050,12 +3058,15 @@ func TestLSPHoverNeovimShortcutsAndGoToDefinition(t *testing.T) {
 	if strings.TrimSpace(activeName) != "main.go" {
 		t.Fatalf("Expected gd shortcut to navigate back to main.go, got %q", activeName)
 	}
-
-	// 5. Neovim shortcut: hover over code line and press gy -> multi-location type definition list
-	mainLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").Nth(2)
-	if err := mainLine.Hover(); err != nil {
-		t.Fatalf("Hover over main.go line failed: %v", err)
+	if err := cursorMarker.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor marker did not appear after gd to main.go: %v", err)
 	}
+	posText, _ = cursorBarPos.TextContent()
+	if strings.TrimSpace(posText) != "main.go:41:6" {
+		t.Errorf("Expected cursor bar position 'main.go:41:6', got %q", strings.TrimSpace(posText))
+	}
+
+	// 5. Neovim shortcut: press gy from the placed cursor -> multi-location type definition list
 	if err := page.Keyboard().Press("g"); err != nil {
 		t.Fatalf("Pressing g failed: %v", err)
 	}
@@ -3075,7 +3086,7 @@ func TestLSPHoverNeovimShortcutsAndGoToDefinition(t *testing.T) {
 		t.Errorf("Expected 2 type definition locations, got %d", locCount)
 	}
 
-	// Click second location (server/config.go) and verify navigation
+	// Click second location (server/config.go) and verify navigation + cursor placement
 	if err := locItems.Nth(1).Click(); err != nil {
 		t.Fatalf("Failed to click second type definition location: %v", err)
 	}
@@ -3090,6 +3101,13 @@ func TestLSPHoverNeovimShortcutsAndGoToDefinition(t *testing.T) {
 	activeName, _ = page.Locator(".d2h-file-name").First().TextContent()
 	if strings.TrimSpace(activeName) != "server/config.go" {
 		t.Fatalf("Expected navigation to server/config.go, got %q", activeName)
+	}
+	if err := cursorMarker.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor marker did not appear after clicking multi-location popover item: %v", err)
+	}
+	posText, _ = cursorBarPos.TextContent()
+	if strings.TrimSpace(posText) != "server/config.go:15:6" {
+		t.Errorf("Expected cursor bar position 'server/config.go:15:6', got %q", strings.TrimSpace(posText))
 	}
 }
 
@@ -3280,16 +3298,29 @@ func TestVisibleCodeCursorAndPeekDefinition(t *testing.T) {
 		t.Fatalf("Expected gd from cursor to navigate to server/server.go, got %q", activeName)
 	}
 
-	// Place cursor in server/server.go and verify Escape clears the cursor
-	srvCodeLine := page.Locator(".codebase-code-line .d2h-code-line-ctn").First()
-	if err := srvCodeLine.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
-		t.Fatalf("server/server.go code line not visible: %v", err)
-	}
-	if err := srvCodeLine.Click(); err != nil {
-		t.Fatalf("Failed to click server/server.go code line: %v", err)
+	// Verify gd automatically placed the visible cursor at server/server.go:23:6
+	if err := marker.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Visible code cursor marker did not appear after gd: %v", err)
 	}
 	if err := cursorBar.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
-		t.Fatalf("Cursor bar did not appear in server/server.go: %v", err)
+		t.Fatalf("Cursor bar did not appear after gd: %v", err)
+	}
+	cursorBarPosText, _ := cursorBar.Locator(".lsp-cursor-bar-pos").TextContent()
+	if strings.TrimSpace(cursorBarPosText) != "server/server.go:23:6" {
+		t.Errorf("Expected cursor bar to show 'server/server.go:23:6', got %q", strings.TrimSpace(cursorBarPosText))
+	}
+	activeLineNum, _ := page.Locator("tr.lsp-cursor-line .line-num2").TextContent()
+	if strings.TrimSpace(activeLineNum) != "23" {
+		t.Errorf("Expected active cursor row line number to be '23', got %q", strings.TrimSpace(activeLineNum))
+	}
+
+	// Verify ArrowDown works immediately from the definition cursor, then Escape clears it
+	if err := page.Keyboard().Press("ArrowDown"); err != nil {
+		t.Fatalf("ArrowDown from definition cursor failed: %v", err)
+	}
+	afterDefDownLine, _ := getCursorPos()
+	if afterDefDownLine != 24 {
+		t.Errorf("Expected ArrowDown from line 23 to move to line 24, got %d", afterDefDownLine)
 	}
 	if err := page.Keyboard().Press("Escape"); err != nil {
 		t.Fatalf("Escape to clear cursor failed: %v", err)

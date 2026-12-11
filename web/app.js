@@ -1162,7 +1162,7 @@ function reviewApp() {
       }
     },
 
-    async openCodebaseFile(filePath, targetLine = 0) {
+    async openCodebaseFile(filePath, targetLine = 0, options = {}) {
       if (!filePath) return;
       try {
         const res = await fetch(`/api/codebase/file?path=${encodeURIComponent(filePath)}`);
@@ -1180,8 +1180,20 @@ function reviewApp() {
           for (const row of rows) {
             const num = row.querySelector('.line-num2');
             if (num && parseInt(num.textContent.trim(), 10) === targetLine) {
-              row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              row.scrollIntoView({ behavior: options && options.placeCursor ? 'auto' : 'smooth', block: 'center' });
               this.flashHighlight(row);
+              if (options && options.placeCursor) {
+                const codeCtn = row.querySelector('.d2h-code-line-ctn');
+                if (codeCtn) {
+                  const targetChar = typeof options.targetCharacter === 'number' && options.targetCharacter >= 0 ? options.targetCharacter : 0;
+                  this.setCodeCursor(row, codeCtn, filePath, targetLine, targetChar, { scrollIntoView: true });
+                  requestAnimationFrame(() => {
+                    if (activeCodeCursorRow === row && activeCodeCursorCtn === codeCtn) {
+                      this.repositionCodeCursorMarker();
+                    }
+                  });
+                }
+              }
               break;
             }
           }
@@ -3902,6 +3914,8 @@ function reviewApp() {
       this.closeLspPopover();
       this.clearCodeCursor();
 
+      const targetChar = typeof loc.character === 'number' && loc.character >= 0 ? loc.character : 0;
+
       if (this.diffMode !== 'codebase') {
         const fileEl = document.querySelector(`[data-file-path="${CSS.escape(loc.file)}"]`);
         if (fileEl) {
@@ -3936,8 +3950,17 @@ function reviewApp() {
           if (targetRow) {
             this.activeFile = loc.file;
             this.scrollSpyPausedUntil = Date.now() + 500;
-            targetRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            targetRow.scrollIntoView({ behavior: 'auto', block: 'center' });
             this.flashHighlight(targetRow);
+            const codeCtn = targetRow.querySelector('.d2h-code-line-ctn');
+            if (codeCtn) {
+              this.setCodeCursor(targetRow, codeCtn, loc.file, loc.line, targetChar, { scrollIntoView: true });
+              requestAnimationFrame(() => {
+                if (activeCodeCursorRow === targetRow && activeCodeCursorCtn === codeCtn) {
+                  this.repositionCodeCursorMarker();
+                }
+              });
+            }
             return;
           }
         }
@@ -3947,11 +3970,11 @@ function reviewApp() {
         this.activeFile = loc.file;
         this.saveConfig();
         await this.loadCodebaseFiles();
-        await this.openCodebaseFile(loc.file, loc.line);
+        await this.openCodebaseFile(loc.file, loc.line, { placeCursor: true, targetCharacter: targetChar });
         return;
       }
 
-      await this.openCodebaseFile(loc.file, loc.line);
+      await this.openCodebaseFile(loc.file, loc.line, { placeCursor: true, targetCharacter: targetChar });
     },
 
     formatLspHover(contents) {
