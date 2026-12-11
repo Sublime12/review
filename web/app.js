@@ -38,6 +38,7 @@ function reviewApp() {
     generalComposerOpen: false,
     generalDraft: '',
     commentsModalOpen: false,
+    commentsModalHeight: null,
     shortcutsModalOpen: false,
     agentModalOpen: false,
     agentSettingsOpen: false,
@@ -64,6 +65,8 @@ function reviewApp() {
     },
     agentLocalSessions: [],
     agentLocalSessionsLoading: false,
+    agentSessionsListHeight: null,
+    isResizingAgentSessions: false,
     agentAgyAvailable: false,
     agentClaudeAvailable: false,
     agentMessages: [],
@@ -73,6 +76,9 @@ function reviewApp() {
     agentSavingConfig: false,
     agentError: '',
     sessionsModalOpen: false,
+    sessionsModalHeight: null,
+    lspModalHeight: null,
+    resizingModalKey: '',
     sessions: [],
     activeSessionId: '',
     newSessionName: '',
@@ -635,6 +641,61 @@ function reviewApp() {
         window.removeEventListener('mousemove', onMouseMove);
         window.removeEventListener('mouseup', onMouseUp);
         this.saveConfig();
+      };
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+
+    startModalResizeY(event, modalSelector, stateKey, minH = 440) {
+      const modal = event.currentTarget && event.currentTarget.closest(modalSelector);
+      if (!modal) return;
+      this.resizingModalKey = stateKey;
+      document.body.classList.add('resizing-vertical');
+      const startY = event.clientY;
+      const startHeight = modal.getBoundingClientRect().height;
+      const maxHeight = Math.max(300, Math.min(Math.floor(window.innerHeight * 0.92), window.innerHeight - 24));
+      const minHeight = Math.min(minH, maxHeight);
+      const onMouseMove = (moveEvent) => {
+        if (this.resizingModalKey !== stateKey) return;
+        const deltaY = moveEvent.clientY - startY;
+        const nextHeight = Math.round(Math.min(maxHeight, Math.max(minHeight, startHeight + deltaY * 2)));
+        this[stateKey] = nextHeight;
+      };
+      const onMouseUp = () => {
+        if (this.resizingModalKey !== stateKey) return;
+        this.resizingModalKey = '';
+        document.body.classList.remove('resizing-vertical');
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
+      };
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('mouseup', onMouseUp);
+    },
+
+    startAgentSessionsResize(event) {
+      const bar = event.currentTarget && event.currentTarget.closest('.agent-sessions-bar');
+      const list = bar && bar.querySelector('.agent-sessions-list');
+      if (!list) return;
+      this.isResizingAgentSessions = true;
+      document.body.classList.add('resizing-vertical');
+      const startY = event.clientY;
+      const startHeight = list.getBoundingClientRect().height;
+      const modal = bar.closest('.agent-modal');
+      const modalHeight = modal ? modal.getBoundingClientRect().height : window.innerHeight;
+      const maxHeight = Math.max(120, Math.min(460, Math.floor(modalHeight * 0.52)));
+      const minHeight = 56;
+      const onMouseMove = (moveEvent) => {
+        if (!this.isResizingAgentSessions) return;
+        const deltaY = moveEvent.clientY - startY;
+        const nextHeight = Math.round(Math.min(maxHeight, Math.max(minHeight, startHeight + deltaY)));
+        this.agentSessionsListHeight = nextHeight;
+      };
+      const onMouseUp = () => {
+        if (!this.isResizingAgentSessions) return;
+        this.isResizingAgentSessions = false;
+        document.body.classList.remove('resizing-vertical');
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', onMouseUp);
       };
       window.addEventListener('mousemove', onMouseMove);
       window.addEventListener('mouseup', onMouseUp);
@@ -2551,6 +2612,10 @@ function reviewApp() {
       this.sessionsModalOpen = true;
       this.renamingSessionId = null;
       this.renamingSessionDraft = '';
+      this.$nextTick(() => {
+        const input = document.querySelector('.sessions-modal .session-name-input');
+        if (input) input.focus();
+      });
       await this.loadSessions(false);
     },
 
@@ -3086,6 +3151,12 @@ function reviewApp() {
     async openAgentModal() {
       this.agentModalOpen = true;
       this.agentError = '';
+      this.$nextTick(() => {
+        if (!this.agentSettingsOpen) {
+          const input = document.querySelector('.agent-modal .agent-message-input');
+          if (input) input.focus();
+        }
+      });
       await Promise.all([
         this.loadAgentConfig(),
         this.loadAgentMessages(),
@@ -3673,6 +3744,25 @@ function reviewApp() {
       return { x: Math.round(x), y: Math.round(y) };
     },
 
+    reclampLspPopover() {
+      if (!this.lspPopover.open) return;
+      this.$nextTick(() => {
+        if (!this.lspPopover.open) return;
+        const el = document.querySelector('.lsp-popover');
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const margin = 12;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        const maxX = Math.max(margin, vw - rect.width - margin);
+        const maxY = Math.max(margin, vh - rect.height - margin);
+        const nextX = Math.round(Math.max(margin, Math.min(this.lspPopover.x, maxX)));
+        const nextY = Math.round(Math.max(margin, Math.min(this.lspPopover.y, maxY)));
+        if (nextX !== this.lspPopover.x) this.lspPopover.x = nextX;
+        if (nextY !== this.lspPopover.y) this.lspPopover.y = nextY;
+      });
+    },
+
     extractCodePositionFromEvent(e) {
       const target = e.target;
       if (!target || !target.closest) return null;
@@ -3809,6 +3899,7 @@ function reviewApp() {
           locationsLabel: label,
           locationsMessage: (!data.error && locs.length === 0) ? `No ${kind === 'type-definition' ? 'type definition' : 'definition'} found.` : ''
         };
+        this.reclampLspPopover();
       } catch (err) {
         console.error('Error querying LSP definition:', err);
         this.showToast('Failed to query language server');
@@ -3836,6 +3927,7 @@ function reviewApp() {
         locationsLabel: '',
         locationsMessage: ''
       };
+      this.reclampLspPopover();
 
       try {
         const res = await fetch('/api/lsp/hover', {
@@ -3853,11 +3945,13 @@ function reviewApp() {
         this.lspPopover.available = data.available !== false;
         this.lspPopover.contents = data.contents || '';
         this.lspPopover.error = data.error || '';
+        this.reclampLspPopover();
         this.loadLspStatus();
       } catch (err) {
         console.error('Error querying LSP hover:', err);
         this.lspPopover.loading = false;
         this.lspPopover.error = 'Failed to query language server';
+        this.reclampLspPopover();
       }
     },
 
@@ -3885,11 +3979,13 @@ function reviewApp() {
         this.lspPopover.locationsLoading = false;
         if (data.error) {
           this.lspPopover.locationsMessage = data.error;
+          this.reclampLspPopover();
           return;
         }
         const locs = Array.isArray(data.locations) ? data.locations : [];
         if (locs.length === 0) {
           this.lspPopover.locationsMessage = `No ${kind === 'type-definition' ? 'type definition' : 'definition'} found.`;
+          this.reclampLspPopover();
           return;
         }
         if (locs.length === 1 && locs[0].inRepo) {
@@ -3898,10 +3994,12 @@ function reviewApp() {
           return;
         }
         this.lspPopover.locations = locs;
+        this.reclampLspPopover();
       } catch (err) {
         console.error('Error querying LSP locations:', err);
         this.lspPopover.locationsLoading = false;
         this.lspPopover.locationsMessage = 'Failed to query language server';
+        this.reclampLspPopover();
       }
     },
 

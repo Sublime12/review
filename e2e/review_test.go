@@ -3478,3 +3478,353 @@ func TestAgentConnectedLocalSessionsE2E(t *testing.T) {
 		t.Errorf("Unexpected claude forwarded reply: %q", secondReplyText)
 	}
 }
+
+func TestSessionsModalResizableAndMultiViewportQA(t *testing.T) {
+	mockLS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/product.v1.ConversationService/ListConversations" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		convs := make([]map[string]interface{}, 0, 8)
+		for i := 1; i <= 8; i++ {
+			convs = append(convs, map[string]interface{}{
+				"id": fmt.Sprintf("e2e-agy-resize-%02d", i),
+				"annotations": map[string]interface{}{
+					"title":    fmt.Sprintf("Session %d — Long Descriptive Title For Wrapping", i),
+					"archived": false,
+				},
+				"state": map[string]interface{}{
+					"runState":   "RUN_STATE_RUNNING",
+					"updateTime": time.Now().UTC().Add(-time.Duration(i) * time.Minute).Format(time.RFC3339),
+				},
+			})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"conversations": convs})
+	}))
+	defer mockLS.Close()
+
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", strings.TrimPrefix(mockLS.URL, "http://"))
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "e2e-csrf-token")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	t.Setenv("REVIEW_CLAUDE_PROJECTS_DIR", t.TempDir())
+
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if err := page.SetViewportSize(1440, 900); err != nil {
+		t.Fatalf("Failed to set desktop viewport: %v", err)
+	}
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{
+		State: playwright.WaitForSelectorStateVisible,
+	}); err != nil {
+		t.Fatalf("Diff did not render: %v", err)
+	}
+
+	// 1. Verify dark color-scheme and Review Sessions modal comfortable default height, auto-focus, and Y-resizability
+	colorScheme, err := page.Evaluate(`() => getComputedStyle(document.documentElement).colorScheme`, nil)
+	if err != nil || !strings.Contains(fmt.Sprint(colorScheme), "dark") {
+		t.Fatalf("Expected dark color-scheme on :root for dark scrollbars, got %v (err=%v)", colorScheme, err)
+	}
+
+	if err := page.Locator(".sessions-btn").Click(); err != nil {
+		t.Fatalf("Failed to open sessions modal: %v", err)
+	}
+	sessionsModal := page.Locator(".sessions-modal")
+	if err := sessionsModal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Sessions modal did not appear: %v", err)
+	}
+
+	sessionsFocused, err := page.Evaluate(`() => document.activeElement && document.activeElement.classList.contains('session-name-input')`, nil)
+	if err != nil || sessionsFocused != true {
+		t.Errorf("Expected .session-name-input to be auto-focused when opening Sessions modal, got %v (err=%v)", sessionsFocused, err)
+	}
+
+	initialBox, err := sessionsModal.BoundingBox()
+	if err != nil || initialBox == nil {
+		t.Fatalf("Failed to get sessions modal bounding box: %v", err)
+	}
+	if initialBox.Height < 460 {
+		t.Fatalf("Expected comfortable sessions modal default height >= 460px on 1440x900, got %.1fpx", initialBox.Height)
+	}
+
+	sessionsResizeCSS, err := sessionsModal.Evaluate(`el => getComputedStyle(el).resize`, nil)
+	if err != nil || fmt.Sprint(sessionsResizeCSS) != "vertical" {
+		t.Fatalf("Expected .sessions-modal CSS resize: vertical, got %v (err=%v)", sessionsResizeCSS, err)
+	}
+
+	sessionsHandle := page.Locator(".sessions-modal-resize-handle")
+	handleBox, err := sessionsHandle.BoundingBox()
+	if err != nil || handleBox == nil {
+		t.Fatalf("Failed to get sessions modal resize handle bounding box: %v", err)
+	}
+
+	// Drag handle down to grow taller
+	dragX := handleBox.X + handleBox.Width/2
+	dragStartY := handleBox.Y + handleBox.Height/2
+	if err := page.Mouse().Move(dragX, dragStartY); err != nil {
+		t.Fatalf("Mouse move to sessions handle failed: %v", err)
+	}
+	if err := page.Mouse().Down(); err != nil {
+		t.Fatalf("Mouse down on sessions handle failed: %v", err)
+	}
+	if err := page.Mouse().Move(dragX, dragStartY+50); err != nil {
+		t.Fatalf("Mouse drag down on sessions handle failed: %v", err)
+	}
+	if err := page.Mouse().Up(); err != nil {
+		t.Fatalf("Mouse up on sessions handle failed: %v", err)
+	}
+
+	grownBox, err := sessionsModal.BoundingBox()
+	if err != nil || grownBox == nil {
+		t.Fatalf("Failed to get grown sessions modal bounding box: %v", err)
+	}
+	if grownBox.Height <= initialBox.Height+30 {
+		t.Fatalf("Expected sessions modal to grow after dragging handle down: initial=%.1f, grown=%.1f", initialBox.Height, grownBox.Height)
+	}
+
+	// Drag handle up to shrink shorter
+	handleBox2, err := sessionsHandle.BoundingBox()
+	if err != nil || handleBox2 == nil {
+		t.Fatalf("Failed to get sessions modal resize handle bounding box after grow: %v", err)
+	}
+	dragStartY2 := handleBox2.Y + handleBox2.Height/2
+	if err := page.Mouse().Move(dragX, dragStartY2); err != nil {
+		t.Fatalf("Mouse move for shrink failed: %v", err)
+	}
+	if err := page.Mouse().Down(); err != nil {
+		t.Fatalf("Mouse down for shrink failed: %v", err)
+	}
+	if err := page.Mouse().Move(dragX, dragStartY2-120); err != nil {
+		t.Fatalf("Mouse drag up for shrink failed: %v", err)
+	}
+	if err := page.Mouse().Up(); err != nil {
+		t.Fatalf("Mouse up for shrink failed: %v", err)
+	}
+
+	shrunkBox, err := sessionsModal.BoundingBox()
+	if err != nil || shrunkBox == nil {
+		t.Fatalf("Failed to get shrunk sessions modal bounding box: %v", err)
+	}
+	if shrunkBox.Height >= grownBox.Height-60 {
+		t.Fatalf("Expected sessions modal to shrink after dragging handle up: grown=%.1f, shrunk=%.1f", grownBox.Height, shrunkBox.Height)
+	}
+
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Failed to close sessions modal: %v", err)
+	}
+
+	// 2. Verify Connected Sessions list inside Agent modal is vertically resizable
+	if err := page.Locator(".agent-chat-btn").Click(); err != nil {
+		t.Fatalf("Failed to open agent modal: %v", err)
+	}
+	agentModal := page.Locator(".agent-modal")
+	if err := agentModal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Agent modal did not appear: %v", err)
+	}
+	if err := agentModal.Locator(".agent-session-chip").First().WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		t.Fatalf("Expected connected sessions chips to appear: %v", err)
+	}
+
+	agentSessionsList := agentModal.Locator(".agent-sessions-list")
+	listResizeCSS, err := agentSessionsList.Evaluate(`el => getComputedStyle(el).resize`, nil)
+	if err != nil || fmt.Sprint(listResizeCSS) != "vertical" {
+		t.Fatalf("Expected .agent-sessions-list CSS resize: vertical, got %v (err=%v)", listResizeCSS, err)
+	}
+
+	initialListBox, err := agentSessionsList.BoundingBox()
+	if err != nil || initialListBox == nil {
+		t.Fatalf("Failed to get agent sessions list bounding box: %v", err)
+	}
+	if initialListBox.Height < 100 {
+		t.Fatalf("Expected comfortable default .agent-sessions-list height >= 100px, got %.1fpx", initialListBox.Height)
+	}
+
+	agentHandle := agentModal.Locator(".agent-sessions-resize-handle")
+	agentHandleBox, err := agentHandle.BoundingBox()
+	if err != nil || agentHandleBox == nil {
+		t.Fatalf("Failed to get agent sessions resize handle bounding box: %v", err)
+	}
+
+	aDragX := agentHandleBox.X + agentHandleBox.Width/2
+	aDragStartY := agentHandleBox.Y + agentHandleBox.Height/2
+	if err := page.Mouse().Move(aDragX, aDragStartY); err != nil {
+		t.Fatalf("Mouse move to agent sessions handle failed: %v", err)
+	}
+	if err := page.Mouse().Down(); err != nil {
+		t.Fatalf("Mouse down on agent sessions handle failed: %v", err)
+	}
+	if err := page.Mouse().Move(aDragX, aDragStartY+110); err != nil {
+		t.Fatalf("Mouse drag down on agent sessions handle failed: %v", err)
+	}
+	if err := page.Mouse().Up(); err != nil {
+		t.Fatalf("Mouse up on agent sessions handle failed: %v", err)
+	}
+
+	resizedListBox, err := agentSessionsList.BoundingBox()
+	if err != nil || resizedListBox == nil {
+		t.Fatalf("Failed to get resized agent sessions list bounding box: %v", err)
+	}
+	if resizedListBox.Height <= initialListBox.Height+60 {
+		t.Fatalf("Expected .agent-sessions-list to grow after dragging handle down: initial=%.1f, resized=%.1f", initialListBox.Height, resizedListBox.Height)
+	}
+
+	// Ensure composer stays inside the agent modal after resizing connected sessions taller
+	agentModalBox, err := agentModal.BoundingBox()
+	if err != nil || agentModalBox == nil {
+		t.Fatalf("Failed to get agent modal bounding box: %v", err)
+	}
+	composerBox, err := agentModal.Locator(".agent-composer").BoundingBox()
+	if err != nil || composerBox == nil {
+		t.Fatalf("Failed to get agent composer bounding box: %v", err)
+	}
+	if composerBox.Y+composerBox.Height > agentModalBox.Y+agentModalBox.Height+2 {
+		t.Fatalf("Agent composer clipped outside agent modal: composerBottom=%.1f, modalBottom=%.1f",
+			composerBox.Y+composerBox.Height, agentModalBox.Y+agentModalBox.Height)
+	}
+
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Failed to close agent modal: %v", err)
+	}
+
+	// 2b. Verify LSP Hover Popover expands horizontally to fit wide signatures without scrollbar & stays inside viewport
+	if err := page.Route("**/api/lsp/hover", func(route playwright.Route) {
+		_ = route.Fulfill(playwright.RouteFulfillOptions{
+			Status:      playwright.Int(200),
+			ContentType: playwright.String("application/json"),
+			Body:        `{"language":"go","server":"gopls","available":true,"contents":"` + "```go\\nfunc sortLocalAgentSessions(sessions []LocalAgentSession) ([]LocalAgentSession, error)\\n```" + `"}`,
+		})
+	}); err != nil {
+		t.Fatalf("Failed to stub /api/lsp/hover: %v", err)
+	}
+
+	firstCodeLine := page.Locator("#diff-viewer .d2h-code-line-ctn").First()
+	if err := firstCodeLine.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Code line not visible: %v", err)
+	}
+	if err := firstCodeLine.Click(playwright.LocatorClickOptions{
+		Modifiers: []playwright.KeyboardModifier{*playwright.KeyboardModifierAlt},
+	}); err != nil {
+		t.Fatalf("Alt+Click on code line failed: %v", err)
+	}
+
+	lspPopover := page.Locator(".lsp-popover")
+	if err := lspPopover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(5000)}); err != nil {
+		t.Fatalf("LSP popover did not appear: %v", err)
+	}
+	if err := lspPopover.Locator(".lsp-hover-code:has-text('sortLocalAgentSessions')").WaitFor(playwright.LocatorWaitForOptions{
+		State:   playwright.WaitForSelectorStateVisible,
+		Timeout: playwright.Float(5000),
+	}); err != nil {
+		t.Fatalf("LSP hover signature did not render: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	popBox, err := lspPopover.BoundingBox()
+	if err != nil || popBox == nil {
+		t.Fatalf("Failed to get LSP popover bounding box: %v", err)
+	}
+	if popBox.Width <= 460 {
+		t.Errorf("Expected .lsp-popover to expand horizontally beyond 460px to fit wide signature, got %.1fpx", popBox.Width)
+	}
+	if popBox.X < 0 || popBox.X+popBox.Width > 1440+1 {
+		t.Errorf("Expected .lsp-popover to stay within 1440px viewport width: x=%.1f, width=%.1f, right=%.1f",
+			popBox.X, popBox.Width, popBox.X+popBox.Width)
+	}
+	hoverCodeOverflow, err := lspPopover.Locator(".lsp-hover-code").Evaluate(`el => el.scrollWidth - el.clientWidth`, nil)
+	if err != nil {
+		t.Fatalf("Failed to check .lsp-hover-code horizontal overflow: %v", err)
+	}
+	if diff, ok := hoverCodeOverflow.(float64); ok && diff > 1 {
+		t.Errorf("Expected wide signature in .lsp-hover-code to fit without horizontal scrollbar, got overflow=%.1fpx", diff)
+	} else if diffInt, ok := hoverCodeOverflow.(int); ok && diffInt > 1 {
+		t.Errorf("Expected wide signature in .lsp-hover-code to fit without horizontal scrollbar, got overflow=%dpx", diffInt)
+	}
+
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Failed to close LSP popover: %v", err)
+	}
+	if err := lspPopover.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden, Timeout: playwright.Float(3000)}); err != nil {
+		t.Fatalf("LSP popover did not close on Escape: %v", err)
+	}
+
+	// 3. Multi-viewport bounds & overflow QA across all modals
+	viewports := []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"desktop-1440", 1440, 900},
+		{"laptop-1280", 1280, 800},
+		{"tablet-1024", 1024, 768},
+		{"half-820", 820, 900},
+		{"narrow-640", 640, 800},
+	}
+
+	modalChecks := []struct {
+		name          string
+		triggerSel    string
+		modalSelector string
+	}{
+		{"sessions", ".sessions-btn", ".sessions-modal"},
+		{"agent", ".agent-chat-btn", ".agent-modal"},
+		{"lsp", ".lsp-status-btn", ".lsp-modal"},
+		{"comments", ".all-comments-btn", ".comments-modal"},
+		{"shortcuts", ".shortcuts-help-btn", ".shortcuts-modal"},
+	}
+
+	for _, vp := range viewports {
+		if err := page.SetViewportSize(vp.width, vp.height); err != nil {
+			t.Fatalf("[%s] SetViewportSize failed: %v", vp.name, err)
+		}
+		for _, mc := range modalChecks {
+			if err := page.Locator(mc.triggerSel).Click(); err != nil {
+				t.Fatalf("[%s/%s] Failed to click trigger %s: %v", vp.name, mc.name, mc.triggerSel, err)
+			}
+			modalLoc := page.Locator(mc.modalSelector)
+			if err := modalLoc.WaitFor(playwright.LocatorWaitForOptions{
+				State:   playwright.WaitForSelectorStateVisible,
+				Timeout: playwright.Float(5000),
+			}); err != nil {
+				t.Fatalf("[%s/%s] Modal %s did not become visible: %v", vp.name, mc.name, mc.modalSelector, err)
+			}
+
+			box, err := modalLoc.BoundingBox()
+			if err != nil || box == nil {
+				t.Fatalf("[%s/%s] Failed to get bounding box: %v", vp.name, mc.name, err)
+			}
+			if box.X < -1 || box.Y < -1 || box.X+box.Width > float64(vp.width)+1 || box.Y+box.Height > float64(vp.height)+1 {
+				t.Errorf("[%s/%s] Modal clipped outside viewport %dx%d: box=(x=%.1f, y=%.1f, w=%.1f, h=%.1f)",
+					vp.name, mc.name, vp.width, vp.height, box.X, box.Y, box.Width, box.Height)
+			}
+
+			overflowRaw, err := modalLoc.Evaluate(`el => el.scrollWidth - el.clientWidth`, nil)
+			if err != nil {
+				t.Fatalf("[%s/%s] Failed to measure horizontal overflow: %v", vp.name, mc.name, err)
+			}
+			if diff, ok := overflowRaw.(float64); ok && diff > 1 {
+				t.Errorf("[%s/%s] Modal has horizontal overflow: scrollWidth - clientWidth = %.1fpx", vp.name, mc.name, diff)
+			} else if diffInt, ok := overflowRaw.(int); ok && diffInt > 1 {
+				t.Errorf("[%s/%s] Modal has horizontal overflow: scrollWidth - clientWidth = %dpx", vp.name, mc.name, diffInt)
+			}
+
+			if err := page.Keyboard().Press("Escape"); err != nil {
+				t.Fatalf("[%s/%s] Failed to press Escape: %v", vp.name, mc.name, err)
+			}
+			if err := modalLoc.WaitFor(playwright.LocatorWaitForOptions{
+				State:   playwright.WaitForSelectorStateHidden,
+				Timeout: playwright.Float(3000),
+			}); err != nil {
+				t.Fatalf("[%s/%s] Modal did not close on Escape: %v", vp.name, mc.name, err)
+			}
+		}
+	}
+}

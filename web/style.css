@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --gh-bg: #0d1117;
   --gh-surface: #161b22;
   --gh-surface-overlay: #21262d;
@@ -43,6 +44,37 @@
 html, body {
   max-width: 100%;
   overflow-x: clip;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 148, 158, 0.35) transparent;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 148, 158, 0.35) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(139, 148, 158, 0.32);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(139, 148, 158, 0.55);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 body {
@@ -368,6 +400,11 @@ body {
 
 body.resizing-sidebar {
   cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.resizing-vertical {
+  cursor: ns-resize !important;
   user-select: none !important;
 }
 
@@ -1622,12 +1659,13 @@ tr.has-stacked-expanders > td.d2h-info,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 12px;
 }
 
 .comments-modal {
-  width: min(860px, 100%);
-  max-height: min(86vh, 820px);
+  width: min(860px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
   background-color: var(--gh-surface);
   border: 1px solid var(--gh-border);
   border-radius: 10px;
@@ -1637,18 +1675,30 @@ tr.has-stacked-expanders > td.d2h-info,
   overflow: hidden;
 }
 
+.all-comments-modal {
+  min-height: min(440px, calc(100vh - 24px));
+  height: min(76vh, 760px);
+  max-height: min(92vh, calc(100vh - 24px));
+  resize: vertical;
+}
+
 .comments-modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--gh-border);
+  flex-shrink: 0;
 }
 
 .comments-modal-title {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
 .comments-modal-title h2 {
@@ -1672,6 +1722,7 @@ tr.has-stacked-expanders > td.d2h-info,
   padding: 10px 16px;
   background-color: var(--gh-bg);
   border-bottom: 1px solid var(--gh-border);
+  flex-shrink: 0;
 }
 
 .modal-filter-tabs {
@@ -1706,10 +1757,43 @@ tr.has-stacked-expanders > td.d2h-info,
 
 .comments-modal-body {
   flex: 1;
-  min-height: 160px;
+  min-height: 0;
   overflow-y: auto;
   padding: 14px 16px;
   background-color: var(--gh-bg);
+}
+
+.modal-resize-handle-y {
+  height: 12px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  background-color: var(--gh-surface);
+  border-top: 1px solid rgba(48, 54, 61, 0.65);
+  user-select: none;
+  touch-action: none;
+  transition: background-color 0.12s ease;
+}
+
+.modal-resize-handle-y:hover,
+.modal-resize-handle-y.is-resizing {
+  background-color: rgba(56, 139, 253, 0.12);
+}
+
+.modal-resize-grip {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background-color: var(--gh-border);
+  transition: background-color 0.12s ease, width 0.12s ease;
+}
+
+.modal-resize-handle-y:hover .modal-resize-grip,
+.modal-resize-handle-y.is-resizing .modal-resize-grip {
+  background-color: var(--gh-link);
+  width: 52px;
 }
 
 .modal-comments-scroll {
@@ -1775,6 +1859,8 @@ tr.has-stacked-expanders > td.d2h-info,
   font-weight: 600;
   cursor: pointer;
   text-align: left;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .modal-comment-location:hover {
@@ -1846,6 +1932,7 @@ tr.has-stacked-expanders > td.d2h-info,
   padding: 10px 16px;
   border-top: 1px solid var(--gh-border);
   background-color: var(--gh-surface);
+  flex-shrink: 0;
 }
 
 .comments-modal-footer-left,
@@ -1937,7 +2024,7 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 .shortcuts-modal {
-  width: min(460px, 100%);
+  width: min(460px, calc(100vw - 24px));
 }
 
 .shortcuts-list {
@@ -1950,13 +2037,19 @@ tr.has-stacked-expanders > td.d2h-info,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 6px 14px;
   padding: 6px 10px;
   background-color: var(--gh-surface);
   border: 1px solid var(--gh-border);
   border-radius: 6px;
   font-size: 0.84rem;
   color: var(--gh-text);
+}
+
+.shortcut-row span {
+  min-width: 0;
+  text-align: right;
 }
 
 .shortcut-row kbd {
@@ -1978,14 +2071,17 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 .agent-modal {
-  width: min(880px, 100%);
+  width: min(880px, calc(100vw - 24px));
   height: min(86vh, 820px);
+  max-height: calc(100vh - 24px);
 }
 
 .agent-modal-header-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .agent-provider-pill {
@@ -1996,7 +2092,7 @@ tr.has-stacked-expanders > td.d2h-info,
   padding: 2px 9px;
   font-size: 0.74rem;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  max-width: 300px;
+  max-width: min(300px, 55vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2021,6 +2117,9 @@ tr.has-stacked-expanders > td.d2h-info,
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex-shrink: 0;
+  max-height: 40vh;
+  overflow-y: auto;
 }
 
 .agent-settings-grid {
@@ -2099,18 +2198,20 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 .agent-sessions-bar {
-  padding: 8px 16px;
+  padding: 8px 16px 0 16px;
   background-color: var(--gh-bg);
   border-bottom: 1px solid var(--gh-border);
   display: flex;
   flex-direction: column;
   gap: 7px;
+  flex-shrink: 0;
 }
 
 .agent-sessions-bar-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -2136,6 +2237,7 @@ tr.has-stacked-expanders > td.d2h-info,
 .agent-sessions-empty {
   font-size: 0.76rem;
   color: var(--gh-text-muted);
+  padding-bottom: 8px;
 }
 
 .agent-sessions-empty code {
@@ -2148,9 +2250,21 @@ tr.has-stacked-expanders > td.d2h-info,
 .agent-sessions-list {
   display: flex;
   flex-wrap: wrap;
+  align-content: flex-start;
   gap: 6px;
-  max-height: 92px;
+  min-height: 56px;
+  height: clamp(104px, 16vh, 148px);
+  max-height: 52vh;
   overflow-y: auto;
+  resize: vertical;
+  padding: 2px 2px 6px 0;
+}
+
+.agent-sessions-resize-handle {
+  margin: 0 -16px;
+  height: 10px;
+  background-color: var(--gh-bg);
+  border-top: 1px solid rgba(48, 54, 61, 0.5);
 }
 
 .agent-session-chip {
@@ -2227,7 +2341,7 @@ tr.has-stacked-expanders > td.d2h-info,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 240px;
+  max-width: min(240px, 50vw);
 }
 
 .agent-session-tag {
@@ -2355,7 +2469,9 @@ tr.has-stacked-expanders > td.d2h-info,
   background-color: var(--gh-bg);
   border: 1px solid var(--gh-border);
   border-radius: 6px;
+  max-width: 100%;
   overflow-x: auto;
+  white-space: pre;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.8rem;
   line-height: 1.45;
@@ -2377,6 +2493,7 @@ tr.has-stacked-expanders > td.d2h-info,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .agent-composer-options {
@@ -2405,6 +2522,7 @@ tr.has-stacked-expanders > td.d2h-info,
 
 .agent-message-input {
   flex: 1;
+  min-width: 0;
   min-height: 62px;
   max-height: 180px;
   resize: vertical;
@@ -2431,21 +2549,28 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 .sessions-modal {
-  width: min(760px, 100%);
+  width: min(780px, calc(100vw - 24px));
+  min-height: min(460px, calc(100vh - 24px));
+  height: min(76vh, 760px);
+  max-height: min(92vh, calc(100vh - 24px));
+  resize: vertical;
 }
 
 .sessions-create-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .session-name-input {
   flex: 1;
-  min-width: 180px;
+  min-width: 160px;
 }
 
 .sessions-modal-body {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -2458,6 +2583,11 @@ tr.has-stacked-expanders > td.d2h-info,
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-height: 0;
+}
+
+.current-project-sessions .sessions-list {
+  flex: 1 0 auto;
 }
 
 .sessions-section-header {
@@ -2483,7 +2613,7 @@ tr.has-stacked-expanders > td.d2h-info,
   font-size: 0.75rem;
   color: var(--gh-text-muted);
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  max-width: 420px;
+  max-width: min(420px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2514,7 +2644,8 @@ tr.has-stacked-expanders > td.d2h-info,
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
 }
 
 .session-card-title-group {
@@ -2570,6 +2701,7 @@ tr.has-stacked-expanders > td.d2h-info,
 .session-card-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
 }
@@ -2590,11 +2722,13 @@ tr.has-stacked-expanders > td.d2h-info,
 .session-rename-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .session-rename-input {
   flex: 1;
+  min-width: 140px;
   padding: 3px 8px;
   font-size: 0.84rem;
 }
@@ -2701,20 +2835,26 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 .lsp-modal {
-  width: min(760px, 100%);
-  max-height: 85vh;
+  width: min(760px, calc(100vw - 24px));
+  min-height: min(460px, calc(100vh - 24px));
+  height: min(76vh, 760px);
+  max-height: min(92vh, calc(100vh - 24px));
+  resize: vertical;
 }
 
 .lsp-modal-header-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .lsp-modal-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 0;
 }
 
 .lsp-discovery-meta {
@@ -2788,7 +2928,9 @@ tr.has-stacked-expanders > td.d2h-info,
 
 .lsp-servers-list {
   overflow-y: auto;
-  max-height: 46vh;
+  overflow-x: auto;
+  flex: 1 1 auto;
+  min-height: 120px;
   border: 1px solid var(--gh-border);
   border-radius: 6px;
 }
@@ -2871,8 +3013,10 @@ tr.has-stacked-expanders > td.d2h-info,
 .lsp-popover {
   position: fixed;
   z-index: 1200;
-  width: min(440px, calc(100vw - 24px));
-  max-height: min(420px, calc(100vh - 24px));
+  width: max-content;
+  min-width: min(300px, calc(100vw - 24px));
+  max-width: min(92vw, 960px, calc(100vw - 24px));
+  max-height: min(460px, calc(100vh - 24px));
   display: flex;
   flex-direction: column;
   background-color: var(--gh-surface);
@@ -2944,7 +3088,9 @@ tr.has-stacked-expanders > td.d2h-info,
   border: 1px solid var(--gh-border);
   border-radius: 6px;
   padding: 8px 10px;
+  max-width: 100%;
   overflow-x: auto;
+  white-space: pre;
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.78rem;
   line-height: 1.45;
@@ -3018,9 +3164,9 @@ tr.has-stacked-expanders > td.d2h-info,
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.72rem;
   color: var(--gh-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: pre;
+  overflow-x: auto;
+  max-width: 100%;
 }
 
 .lsp-popover-footer {

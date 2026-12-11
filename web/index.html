@@ -408,7 +408,11 @@
 
   <template x-if="commentsModalOpen">
     <div class="comments-modal-backdrop" @click.self="closeCommentsModal()">
-      <div class="comments-modal" role="dialog" aria-modal="true" aria-label="All Review Comments">
+      <div class="comments-modal all-comments-modal"
+           role="dialog"
+           aria-modal="true"
+           aria-label="All Review Comments"
+           :style="commentsModalHeight ? ('height: ' + commentsModalHeight + 'px;') : ''">
         <div class="comments-modal-header">
           <div class="comments-modal-title">
             <h2>All Review Comments</h2>
@@ -533,6 +537,15 @@
             <button type="button" class="btn btn-secondary btn-sm modal-save-btn" :disabled="comments.length === 0" @click="saveToFile()">Export .review.md</button>
             <button type="button" class="btn btn-primary btn-sm modal-copy-btn" :disabled="comments.length === 0" @click="copyPrompt()">Copy Prompt</button>
           </div>
+        </div>
+        <div class="modal-resize-handle-y comments-modal-resize-handle"
+             :class="{ 'is-resizing': resizingModalKey === 'commentsModalHeight' }"
+             @mousedown.prevent="startModalResizeY($event, '.all-comments-modal', 'commentsModalHeight', 440)"
+             role="separator"
+             aria-orientation="horizontal"
+             aria-label="Resize All Review Comments dialog vertically"
+             title="Drag vertically to resize dialog">
+          <span class="modal-resize-grip" aria-hidden="true"></span>
         </div>
       </div>
     </div>
@@ -712,7 +725,9 @@
             No active <code>agy</code> or <code>claude</code> sessions found on this machine.
           </div>
 
-          <div class="agent-sessions-list" x-show="agentLocalSessions.length > 0">
+          <div class="agent-sessions-list"
+               x-show="agentLocalSessions.length > 0"
+               :style="agentSessionsListHeight ? ('height: ' + agentSessionsListHeight + 'px;') : ''">
             <template x-for="sess in agentLocalSessions" :key="sess.harness + ':' + sess.id">
               <button type="button"
                       class="agent-session-chip"
@@ -729,6 +744,16 @@
                 <span class="agent-session-age" x-text="formatSessionAge(sess.updatedAt)"></span>
               </button>
             </template>
+          </div>
+          <div class="modal-resize-handle-y agent-sessions-resize-handle"
+               x-show="agentLocalSessions.length > 0"
+               :class="{ 'is-resizing': isResizingAgentSessions }"
+               @mousedown.prevent="startAgentSessionsResize($event)"
+               role="separator"
+               aria-orientation="horizontal"
+               aria-label="Resize connected sessions list vertically"
+               title="Drag vertically to resize connected sessions list">
+            <span class="modal-resize-grip" aria-hidden="true"></span>
           </div>
         </div>
 
@@ -801,7 +826,11 @@
 
   <template x-if="lspModalOpen">
     <div class="comments-modal-backdrop lsp-modal-backdrop" @click.self="closeLspModal()">
-      <div class="comments-modal lsp-modal" role="dialog" aria-modal="true" aria-label="Language Servers (LSP)">
+      <div class="comments-modal lsp-modal"
+           role="dialog"
+           aria-modal="true"
+           aria-label="Language Servers (LSP)"
+           :style="lspModalHeight ? ('height: ' + lspModalHeight + 'px;') : ''">
         <div class="comments-modal-header">
           <div class="comments-modal-title">
             <h2>Language Servers (LSP)</h2>
@@ -876,13 +905,26 @@
             </template>
           </div>
         </div>
+        <div class="modal-resize-handle-y lsp-modal-resize-handle"
+             :class="{ 'is-resizing': resizingModalKey === 'lspModalHeight' }"
+             @mousedown.prevent="startModalResizeY($event, '.lsp-modal', 'lspModalHeight', 460)"
+             role="separator"
+             aria-orientation="horizontal"
+             aria-label="Resize Language Servers dialog vertically"
+             title="Drag vertically to resize dialog">
+          <span class="modal-resize-grip" aria-hidden="true"></span>
+        </div>
       </div>
     </div>
   </template>
 
   <template x-if="sessionsModalOpen">
     <div class="comments-modal-backdrop sessions-modal-backdrop" @click.self="closeSessionsModal()">
-      <div class="comments-modal sessions-modal" role="dialog" aria-modal="true" aria-label="Review Sessions">
+      <div class="comments-modal sessions-modal"
+           role="dialog"
+           aria-modal="true"
+           aria-label="Review Sessions"
+           :style="sessionsModalHeight ? ('height: ' + sessionsModalHeight + 'px;') : ''">
         <div class="comments-modal-header">
           <div class="comments-modal-title">
             <h2>Review Sessions</h2>
@@ -1021,6 +1063,15 @@
               </template>
             </div>
           </div>
+        </div>
+        <div class="modal-resize-handle-y sessions-modal-resize-handle"
+             :class="{ 'is-resizing': resizingModalKey === 'sessionsModalHeight' }"
+             @mousedown.prevent="startModalResizeY($event, '.sessions-modal', 'sessionsModalHeight', 460)"
+             role="separator"
+             aria-orientation="horizontal"
+             aria-label="Resize Review Sessions dialog vertically"
+             title="Drag vertically to resize Review Sessions dialog">
+          <span class="modal-resize-grip" aria-hidden="true"></span>
         </div>
       </div>
     </div>
