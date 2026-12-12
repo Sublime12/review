@@ -4249,7 +4249,13 @@ func TestFeedbackBugReportOutsideGitRepo(t *testing.T) {
 }
 
 func TestCrossFileCodeCursorNavigation(t *testing.T) {
-	// Part 1: Diff view (2+ modified files)
+	// Part 1: Diff view (2+ modified text files)
+	secondFixture := filepath.Join(testRepoRoot, "e2e_cursor_fixture_2.txt")
+	if err := os.WriteFile(secondFixture, []byte("alpha line one\nbeta line two\ngamma line three\n"), 0644); err != nil {
+		t.Fatalf("Failed to create second diff fixture: %v", err)
+	}
+	defer os.Remove(secondFixture)
+
 	baseURL, cleanup := startServer(t)
 	defer cleanup()
 	resetServerState(t, baseURL)
