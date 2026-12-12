@@ -27,7 +27,7 @@ Built specifically for AI coding agent workflows (Antigravity, Claude Code, Curs
 ### Multi-Language LSP Client & Neovim Shortcuts
 - **Pure-Go LSP Integration:** Connects to installed language servers discovered on `$PATH`, Neovim's Mason `bin` directory, or custom definitions in `REVIEW_LSP_CONFIG`.
 - **Automatic Background Warmup:** Detects languages present in the repository and warms up available language servers automatically in the background, with live status inspection via the top-bar **LSP** indicator.
-- **Neovim-Style Code Cursor & Navigation:** Click any code line to place a high-contrast block cursor and move it with the `Arrow` keys. Press `K` for hover/type info in a wide auto-sized Symbol Inspector popover, `gd` to jump to definition with automatic cursor placement, `gP` to peek definitions inline, `gy` (or `gD`) for type definitions, and `Esc` to dismiss.
+- **Neovim-Style Code Cursor & Navigation:** Click any code line to place a high-contrast block cursor and move seamlessly across lines and files with the `Arrow` keys. Press `K` for hover/type info in a wide auto-sized Symbol Inspector popover, `gd` to jump to definition with automatic cursor placement, `gP` to peek definitions inline, `gy` (or `gD`) for type definitions, `Ctrl+O` / browser Back to return to previous jumps, and `Esc` to dismiss.
 
 ### Local Multi-Project Session Database
 - **Zero-CGO Persistent Store:** Automatically saves review sessions, comments, and viewed-file progress across restarts in `~/.config/review/sessions.json` (or `$REVIEW_CONFIG_DIR/review/sessions.json`).
@@ -42,6 +42,8 @@ Built specifically for AI coding agent workflows (Antigravity, Claude Code, Curs
 - **Viewed Progress & Auto-Advance:** Marking a file as **Viewed** collapses it cleanly and advances to the next file, with 1:1 file order synchronization between the sidebar tree and diff view.
 - **Inline, File & Project-Wide Commenting:** Click any line number to attach review comments (`Ctrl+Enter` to save), edit comments in place, add file-level or project/architecture notes, or open the **Comments** modal to filter, jump to any line, preview the exported prompt, or clear feedback.
 - **Git Ref Comparison & Full Codebase Review:** Compare working tree changes against any branch or commit (`-ref` flag or live top-bar input with clear git error reporting), or browse the entire repository source tree without a diff (`review -codebase` or `Full Codebase` mode).
+- **Navigable URLs & Browser History:** Mode, git ref, active file, and cursor line/column stay synced in the URL (`/?mode=...&file=...&line=...`), enabling deep-linking and browser Back/Forward navigation across files and LSP definition jumps.
+- **Bug & Improvement Feedback Log:** Click **Feedback** in the top bar to record bug reports or improvement ideas into a local Markdown log outside the git repository (`~/.config/review/feedback.md`).
 - **Universal Syntax Highlighting & Zero Runtime Dependencies:** Includes fallback syntax highlighting for languages outside standard Highlight.js (Zig, Odin, V, Nim, Gleam, etc.). All web assets (`Alpine.js`, `diff2html`, dark themes) are embedded in the single Go binary via `//go:embed`.
 
 ---
@@ -55,11 +57,12 @@ Built specifically for AI coding agent workflows (Antigravity, Claude Code, Curs
 | `/` | Focus file filter |
 | `c` | Open / close All Comments modal |
 | `w` | Toggle long-line wrapping |
-| `Click` / `Arrow` keys | Place and move visible code cursor |
+| `Click` / `Arrow` keys | Place and move visible code cursor (crosses file boundaries) |
 | `K` | LSP hover / type info at cursor or hovered symbol |
 | `gd` | LSP go to definition (with cursor placement) |
 | `gP` | LSP peek definition in popover |
 | `gy` / `gD` | LSP go to type definition |
+| `Ctrl+O` / `Ctrl+Shift+O` | Jump back / forward across cursor and definition history |
 | `Alt+Click` / `Ctrl+Click` | Inspect symbol with LSP |
 | `Ctrl+Enter` | Save active review comment or send Agent Chat message |
 | `Shift+Enter` | Ask connected agent from inline line composer |
@@ -94,12 +97,12 @@ Run inside any git repository:
 review
 ```
 
-The review server starts on a free local port and prints the access URL.
+The review server tries port `8000` by default (falling back sequentially to `8001`, `8002`, etc. if occupied) and prints the access URL.
 
 #### CLI Flags
 
 ```bash
-# Run on a specific port
+# Run starting from a specific port (0 for an OS-assigned free port)
 review -port 8080
 
 # Open your browser automatically on startup
@@ -115,9 +118,9 @@ review -codebase
 
 #### Configuration & Environment Variables
 
-Preferences (`config.json`) and persistent review sessions (`sessions.json`) are stored in your OS user config directory (`~/.config/review/` on Linux, `~/Library/Application Support/review/` on macOS, `%AppData%\review\` on Windows) without polluting your repository.
+Preferences (`config.json`), persistent review sessions (`sessions.json`), and feedback logs (`feedback.md`) are stored in your OS user config directory (`~/.config/review/` on Linux, `~/Library/Application Support/review/` on macOS, `%AppData%\review\` on Windows) without polluting your repository.
 
-- `REVIEW_CONFIG_DIR`: Override the base directory used for `config.json` and `sessions.json`.
+- `REVIEW_CONFIG_DIR`: Override the base directory used for `config.json`, `sessions.json`, and `feedback.md`.
 - `REVIEW_LSP_CONFIG`: Provide custom LSP server mappings as JSON or a path to a JSON config file.
 
 ---
