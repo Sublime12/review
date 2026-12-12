@@ -145,6 +145,10 @@ function reviewApp() {
     userChangedSidebar: false,
     initialized: false,
     _shortcutsBound: false,
+    _historyBound: false,
+    _restoringHistory: false,
+    _urlSetRef: false,
+    _crossingCodebaseFile: false,
     scrollObserver: null,
     diffResizeObserver: null,
     splitSyncRaf: null,
@@ -290,10 +294,20 @@ function reviewApp() {
     async init() {
       if (this.initialized) return;
       this.initialized = true;
+      const initialUrl = parseUrlNavigationState(window.location.search);
+      if (initialUrl.hasMode) {
+        this.diffMode = initialUrl.mode;
+        this.userChangedDiffMode = true;
+      }
+      if (initialUrl.hasRef) {
+        this.ref = initialUrl.ref;
+        this._urlSetRef = true;
+      }
       this.setupHeaderObserver();
       this.setupDiffResizeObserver();
       this.setupKeyboardShortcuts();
       this.setupLspListeners();
+      this.setupHistoryListener();
       this.$watch('fileFilter', () => this.updateFileFilter());
       await this.loadConfig();
       await this.loadStatus();
@@ -302,8 +316,198 @@ function reviewApp() {
       this.loadAgentConfig();
       this.loadLspStatus();
       if (this.loadRequestId === 0) {
-        await this.loadDiff();
+        if (initialUrl.hasFile) {
+          this.activeFile = initialUrl.file;
+          if (this.diffMode === 'codebase') {
+            await this.loadCodebaseFiles({
+              targetFile: initialUrl.file,
+              targetLine: initialUrl.line,
+              targetCharacter: initialUrl.col,
+              placeCursor: initialUrl.line > 0
+            });
+          } else {
+            await this.loadDiff();
+            this.focusDiffLocation(initialUrl.file, initialUrl.line, initialUrl.col, {
+              placeCursor: initialUrl.line > 0
+            });
+          }
+        } else {
+          await this.loadDiff();
+        }
       }
+      this.syncHistoryState('replace');
+    },
+
+    setupHistoryListener() {
+      if (this._historyBound) return;
+      this._historyBound = true;
+      window.addEventListener('popstate', (event) => {
+        this.handlePopState(event);
+      });
+    },
+
+    getCurrentNavigationState(overrides = {}) {
+      const hasCursor = Boolean(this.codeCursor && this.codeCursor.file && this.codeCursor.line > 0);
+      const file = overrides.file !== undefined ? overrides.file : (hasCursor ? this.codeCursor.file : (this.activeFile || ''));
+      const rawLine = overrides.line !== undefined ? overrides.line : (hasCursor ? this.codeCursor.line : 0);
+      const line = rawLine > 0 ? rawLine : 0;
+      const rawCol = overrides.col !== undefined ? overrides.col : (hasCursor ? (this.codeCursor.character || 0) : 0);
+      const col = line > 0 && rawCol > 0 ? rawCol : 0;
+      const mode = overrides.mode !== undefined ? overrides.mode : this.diffMode;
+      const ref = overrides.ref !== undefined ? overrides.ref : (this.ref || '').trim();
+      return { mode, ref, file, line, col };
+    },
+
+    syncHistoryState(action = 'replace', overrides = {}) {
+      if (this._restoringHistory || typeof window === 'undefined' || !window.history) return;
+      const state = this.getCurrentNavigationState(overrides);
+      const url = buildNavigationUrl(state);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (action === 'push') {
+        if (url === currentUrl) {
+          window.history.replaceState(state, '', url);
+        } else {
+          window.history.pushState(state, '', url);
+        }
+      } else {
+        window.history.replaceState(state, '', url);
+      }
+    },
+
+    async handlePopState(event) {
+      this._restoringHistory = true;
+      try {
+        this.closeLspPopover();
+        const parsed = parseUrlNavigationState(window.location.search);
+        const st = event && event.state && typeof event.state === 'object' ? event.state : {};
+        const targetMode = parsed.hasMode
+          ? parsed.mode
+          : (st.mode && VALID_DIFF_MODES.has(st.mode) ? st.mode : this.diffMode);
+        const targetRef = parsed.hasRef
+          ? parsed.ref
+          : (typeof st.ref === 'string' ? st.ref : '');
+        const targetFile = parsed.hasFile ? parsed.file : (st.file || '');
+        const targetLine = parsed.line > 0 ? parsed.line : (st.line > 0 ? st.line : 0);
+        const targetCol = parsed.line > 0 ? parsed.col : (st.line > 0 ? (st.col || 0) : 0);
+
+        const modeChanged = targetMode !== this.diffMode;
+        const refChanged = targetRef !== (this.ref || '').trim();
+
+        if (modeChanged || refChanged) {
+          this.diffMode = targetMode;
+          this.ref = targetRef;
+          this.userChangedDiffMode = true;
+          if (targetMode === 'codebase') {
+            await this.loadCodebaseFiles({
+              targetFile,
+              targetLine,
+              targetCharacter: targetCol,
+              placeCursor: targetLine > 0
+            });
+            return;
+          }
+          await this.loadDiff();
+        }
+
+        if (targetMode === 'codebase') {
+          if (targetFile) {
+            if (this.codebaseFile && this.codebaseFile.path === targetFile) {
+              if (targetLine > 0) {
+                this.focusCodebaseLine(targetFile, targetLine, {
+                  placeCursor: true,
+                  targetCharacter: targetCol
+                });
+              } else {
+                this.clearCodeCursor();
+                window.scrollTo({ top: 0, behavior: 'instant' });
+              }
+            } else {
+              await this.openCodebaseFile(targetFile, targetLine, {
+                placeCursor: targetLine > 0,
+                targetCharacter: targetCol
+              });
+            }
+          }
+          return;
+        }
+
+        if (targetFile) {
+          this.focusDiffLocation(targetFile, targetLine, targetCol, {
+            placeCursor: targetLine > 0
+          });
+        } else {
+          this.clearCodeCursor();
+        }
+      } finally {
+        this._restoringHistory = false;
+      }
+    },
+
+    focusDiffLocation(filePath, targetLine = 0, targetCol = 0, options = {}) {
+      if (!filePath) return false;
+      const fileEl = document.querySelector(`[data-file-path="${CSS.escape(filePath)}"]`);
+      if (!fileEl) return false;
+
+      if (fileEl.classList.contains('filter-hidden')) {
+        this.clearFileFilter();
+      }
+      if (fileEl.classList.contains('is-viewed') || fileEl.querySelector('.d2h-d-none')) {
+        this.applyFileCollapsedState(fileEl, false);
+        this.viewedFiles = { ...this.viewedFiles, [filePath]: false };
+        this.syncViewedFiles();
+        this.scheduleSplitRowSync(fileEl);
+      }
+
+      this.activeFile = filePath;
+      this.scrollSpyPausedUntil = Date.now() + 500;
+
+      if (targetLine > 0) {
+        let targetRow = null;
+        const sideDiffs = fileEl.querySelectorAll('.d2h-file-side-diff');
+        if (sideDiffs.length >= 2) {
+          for (const pane of [sideDiffs[1], sideDiffs[0]]) {
+            for (const el of pane.querySelectorAll('.d2h-code-side-linenumber')) {
+              if (extractLineNumber(el) === targetLine) {
+                targetRow = el.closest('tr');
+                break;
+              }
+            }
+            if (targetRow) break;
+          }
+        } else {
+          for (const el of fileEl.querySelectorAll('.d2h-code-linenumber')) {
+            if (extractLineNumber(el) === targetLine) {
+              targetRow = el.closest('tr');
+              break;
+            }
+          }
+        }
+        if (targetRow) {
+          targetRow.scrollIntoView({ behavior: 'auto', block: 'center' });
+          this.flashHighlight(targetRow);
+          if (options.placeCursor) {
+            const codeCtn = targetRow.querySelector('.d2h-code-line-ctn');
+            if (codeCtn) {
+              const clampedCol = typeof targetCol === 'number' && targetCol >= 0 ? targetCol : 0;
+              this.setCodeCursor(targetRow, codeCtn, filePath, targetLine, clampedCol, {
+                scrollIntoView: true,
+                skipUrlSync: Boolean(this._restoringHistory || options.skipUrlSync)
+              });
+              requestAnimationFrame(() => {
+                if (activeCodeCursorRow === targetRow && activeCodeCursorCtn === codeCtn) {
+                  this.repositionCodeCursorMarker();
+                }
+              });
+            }
+          }
+          return true;
+        }
+        return false;
+      }
+
+      this.clearCodeCursor();
+      this.scrollElementBelowHeader(fileEl, 'auto');
+      return true;
     },
 
     clearLspPendingPrefix() {
@@ -361,18 +565,37 @@ function reviewApp() {
           }
           if (this.codeCursor) {
             e.preventDefault();
-            this.clearCodeCursor();
+            this.clearCodeCursor({ syncUrl: true });
+          }
+          return;
+        }
+
+        const target = e.target;
+        const tag = target ? target.tagName : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) {
+          return;
+        }
+
+        if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'o' || e.key === 'O')) {
+          if (!this.commentsModalOpen &&
+              !this.shortcutsModalOpen &&
+              !this.agentModalOpen &&
+              !this.sessionsModalOpen &&
+              !this.lspModalOpen) {
+            e.preventDefault();
+            this.clearLspPendingPrefix();
+            this.closeLspPopover();
+            if (e.shiftKey) {
+              window.history.forward();
+            } else {
+              window.history.back();
+            }
           }
           return;
         }
 
         if (e.ctrlKey || e.metaKey || e.altKey) return;
         if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
-        const target = e.target;
-        const tag = target ? target.tagName : '';
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) {
-          return;
-        }
 
         if (this.lspPendingPrefix === 'g') {
           this.clearLspPendingPrefix();
@@ -948,6 +1171,7 @@ function reviewApp() {
           const idx = paths.indexOf(filePath);
           if (idx >= 0 && idx + 1 < paths.length) {
             await this.openCodebaseFile(paths[idx + 1]);
+            this.syncHistoryState('push', { file: paths[idx + 1], line: 0, col: 0 });
           } else if (paths.length > 0 && paths.every(p => this.isFileViewed(p))) {
             this.showToast('All files reviewed!');
           }
@@ -987,10 +1211,16 @@ function reviewApp() {
       this.syncViewedFiles();
     },
 
-    async scrollToFile(filePath) {
+    async scrollToFile(filePath, options = {}) {
+      if (!options.skipHistory && this.codeCursor && this.codeCursor.file && this.codeCursor.line > 0) {
+        this.syncHistoryState('replace');
+      }
       this.activeFile = filePath;
       if (this.diffMode === 'codebase') {
         await this.openCodebaseFile(filePath);
+        if (!options.skipHistory) {
+          this.syncHistoryState('push', { file: filePath, line: 0, col: 0 });
+        }
         return;
       }
       const target = document.querySelector(`[data-file-path="${CSS.escape(filePath)}"]`);
@@ -1003,6 +1233,9 @@ function reviewApp() {
         }
         this.scrollSpyPausedUntil = Date.now() + 450;
         this.scrollElementBelowHeader(target, 'smooth');
+      }
+      if (!options.skipHistory) {
+        this.syncHistoryState('push', { file: filePath, line: 0, col: 0 });
       }
     },
 
@@ -1063,7 +1296,7 @@ function reviewApp() {
         this.repoRoot = data.repoRoot || '';
         this.projectName = data.projectName || computeProjectName(this.repoRoot);
         this.updatePageTitle();
-        if (data.ref) {
+        if (data.ref && !this._urlSetRef) {
           this.ref = data.ref;
         }
         if (data.mode && !this.userChangedDiffMode) {
@@ -1142,9 +1375,10 @@ function reviewApp() {
       `;
       const clearBtn = container.querySelector('.clear-ref-error-btn');
       if (clearBtn) {
-        clearBtn.addEventListener('click', () => {
+        clearBtn.addEventListener('click', async () => {
           this.ref = '';
-          this.loadDiff();
+          await this.loadDiff();
+          this.syncHistoryState('push', { ref: '', file: this.activeFile, line: 0, col: 0 });
         });
       }
       const retryBtn = container.querySelector('.retry-diff-btn');
@@ -1187,7 +1421,7 @@ function reviewApp() {
       return this.hljs;
     },
 
-    async loadCodebaseFiles() {
+    async loadCodebaseFiles(options = {}) {
       const reqId = ++this.loadRequestId;
       this.loading = true;
       try {
@@ -1227,12 +1461,23 @@ function reviewApp() {
           return;
         }
 
-        let target = this.activeFile && files.includes(this.activeFile) && !binaryFiles[this.activeFile] ? this.activeFile : '';
+        let target = options.targetFile && files.includes(options.targetFile) ? options.targetFile : '';
+        if (!target && this.activeFile && files.includes(this.activeFile) && !binaryFiles[this.activeFile]) {
+          target = this.activeFile;
+        }
         if (!target) {
           const firstTreeFile = this.treeNodes.find(n => !n.isFolder && !n.isBinary) || this.treeNodes.find(n => !n.isFolder);
           target = firstTreeFile ? firstTreeFile.path : files[0];
         }
-        await this.openCodebaseFile(target);
+        const targetLine = (target === options.targetFile && options.targetLine > 0) ? options.targetLine : 0;
+        const openOpts = targetLine > 0
+          ? {
+              placeCursor: Boolean(options.placeCursor),
+              targetCharacter: options.targetCharacter || 0,
+              skipUrlSync: Boolean(options.skipUrlSync)
+            }
+          : {};
+        await this.openCodebaseFile(target, targetLine, openOpts);
       } catch (err) {
         if (reqId !== this.loadRequestId) return;
         console.error('Error fetching codebase files:', err);
@@ -1244,8 +1489,51 @@ function reviewApp() {
       }
     },
 
+    focusCodebaseLine(filePath, targetLine, options = {}) {
+      const rows = document.querySelectorAll('.codebase-line-row');
+      if (!rows.length) return false;
+      let targetRow = null;
+      let resolvedLine = targetLine;
+      if (targetLine === -1) {
+        targetRow = rows[rows.length - 1];
+        const num = targetRow.querySelector('.line-num2');
+        resolvedLine = num ? parseInt(num.textContent.trim(), 10) : 0;
+      } else if (targetLine > 0) {
+        for (const row of rows) {
+          const num = row.querySelector('.line-num2');
+          if (num && parseInt(num.textContent.trim(), 10) === targetLine) {
+            targetRow = row;
+            break;
+          }
+        }
+      }
+      if (!targetRow || resolvedLine <= 0) return false;
+      targetRow.scrollIntoView({ behavior: options && options.placeCursor ? 'auto' : 'smooth', block: 'center' });
+      if (!options.noFlash) {
+        this.flashHighlight(targetRow);
+      }
+      if (options && options.placeCursor) {
+        const codeCtn = targetRow.querySelector('.d2h-code-line-ctn');
+        if (codeCtn) {
+          const targetChar = typeof options.targetCharacter === 'number' && options.targetCharacter >= 0 ? options.targetCharacter : 0;
+          this.setCodeCursor(targetRow, codeCtn, filePath, resolvedLine, targetChar, {
+            scrollIntoView: true,
+            preserveDesiredCol: Boolean(options.preserveDesiredCol),
+            skipUrlSync: Boolean(this._restoringHistory || options.skipUrlSync)
+          });
+          requestAnimationFrame(() => {
+            if (activeCodeCursorRow === targetRow && activeCodeCursorCtn === codeCtn) {
+              this.repositionCodeCursorMarker();
+            }
+          });
+        }
+      }
+      return true;
+    },
+
     async openCodebaseFile(filePath, targetLine = 0, options = {}) {
       if (!filePath) return;
+      const savedDesiredCol = options && options.preserveDesiredCol ? this.codeCursorDesiredCol : null;
       try {
         const res = await fetch(`/api/codebase/file?path=${encodeURIComponent(filePath)}`);
         if (!res.ok) {
@@ -1257,28 +1545,11 @@ function reviewApp() {
         this.codebaseFile = data;
         this.fileTotalLines[filePath] = data.totalLines || 0;
         this.renderCodebaseFile(data);
-        if (targetLine > 0) {
-          const rows = document.querySelectorAll('.codebase-line-row');
-          for (const row of rows) {
-            const num = row.querySelector('.line-num2');
-            if (num && parseInt(num.textContent.trim(), 10) === targetLine) {
-              row.scrollIntoView({ behavior: options && options.placeCursor ? 'auto' : 'smooth', block: 'center' });
-              this.flashHighlight(row);
-              if (options && options.placeCursor) {
-                const codeCtn = row.querySelector('.d2h-code-line-ctn');
-                if (codeCtn) {
-                  const targetChar = typeof options.targetCharacter === 'number' && options.targetCharacter >= 0 ? options.targetCharacter : 0;
-                  this.setCodeCursor(row, codeCtn, filePath, targetLine, targetChar, { scrollIntoView: true });
-                  requestAnimationFrame(() => {
-                    if (activeCodeCursorRow === row && activeCodeCursorCtn === codeCtn) {
-                      this.repositionCodeCursorMarker();
-                    }
-                  });
-                }
-              }
-              break;
-            }
-          }
+        if (savedDesiredCol !== null) {
+          this.codeCursorDesiredCol = savedDesiredCol;
+        }
+        if (targetLine > 0 || targetLine === -1) {
+          this.focusCodebaseLine(filePath, targetLine, options);
         } else {
           window.scrollTo({ top: 0, behavior: 'instant' });
         }
@@ -1408,11 +1679,15 @@ function reviewApp() {
       this.generalComposerOpen = false;
     },
 
-    applyRef() {
+    async applyRef() {
+      if (this.codeCursor && this.codeCursor.file && this.codeCursor.line > 0) {
+        this.syncHistoryState('replace');
+      }
       this.ref = this.ref.trim();
       this.viewedFiles = {};
       this.syncViewedFiles();
-      this.loadDiff();
+      await this.loadDiff();
+      this.syncHistoryState('push', { file: this.activeFile, line: 0, col: 0 });
     },
 
     switchView(mode) {
@@ -1422,13 +1697,17 @@ function reviewApp() {
       this.renderDiff();
     },
 
-    switchDiffMode(mode) {
+    async switchDiffMode(mode) {
+      if (this.codeCursor && this.codeCursor.file && this.codeCursor.line > 0) {
+        this.syncHistoryState('replace');
+      }
       this.userChangedDiffMode = true;
       this.diffMode = mode;
       this.viewedFiles = {};
       this.syncViewedFiles();
       this.saveConfig();
-      this.loadDiff();
+      await this.loadDiff();
+      this.syncHistoryState('push', { file: this.activeFile, line: 0, col: 0 });
     },
 
     switchContextLines(lines) {
@@ -4003,13 +4282,21 @@ function reviewApp() {
         const bottomMargin = 64;
         if (rect.top < headerHeight + 8 || rect.bottom > (window.innerHeight - bottomMargin)) {
           row.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+          requestAnimationFrame(() => {
+            if (activeCodeCursorRow === row && activeCodeCursorCtn === codeCtn) {
+              this.repositionCodeCursorMarker();
+            }
+          });
         }
       }
 
       this.repositionCodeCursorMarker();
+      if (!options.skipUrlSync) {
+        this.syncHistoryState('replace');
+      }
     },
 
-    clearCodeCursor() {
+    clearCodeCursor(options = {}) {
       if (activeCodeCursorRow) {
         activeCodeCursorRow.classList.remove('lsp-cursor-line');
       }
@@ -4023,6 +4310,9 @@ function reviewApp() {
       activeCodeCursorCtn = null;
       this.codeCursor = null;
       this.codeCursorDesiredCol = 0;
+      if (options && options.syncUrl) {
+        this.syncHistoryState('replace', { line: 0, col: 0 });
+      }
     },
 
     repositionCodeCursorMarker() {
@@ -4082,36 +4372,130 @@ function reviewApp() {
       }
 
       if (direction === 'ArrowUp' || direction === 'ArrowDown') {
-        const container = activeCodeCursorRow.closest('.d2h-file-side-diff') || activeCodeCursorRow.closest('.d2h-file-wrapper');
-        if (!container) return false;
-        const rows = Array.from(container.querySelectorAll('tr')).filter((tr) => {
-          if (tr.classList.contains('inline-comment-row') || tr.classList.contains('inline-comment-spacer-row')) {
-            return false;
-          }
-          const ctn = tr.querySelector('.d2h-code-line-ctn');
-          const lineCell = tr.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
-          return Boolean(ctn && extractLineNumber(lineCell));
-        });
+        return this.moveCodeCursorVertical(direction === 'ArrowDown' ? 1 : -1);
+      }
+
+      return false;
+    },
+
+    moveCodeCursorVertical(delta) {
+      if (!this.codeCursor || !activeCodeCursorRow || !document.contains(activeCodeCursorRow)) {
+        return false;
+      }
+
+      if (this.diffMode === 'codebase') {
+        const wrapper = activeCodeCursorRow.closest('.d2h-file-wrapper');
+        if (!wrapper) return false;
+        const rows = Array.from(wrapper.querySelectorAll('tr')).filter(isSelectableCodeRow);
         const idx = rows.indexOf(activeCodeCursorRow);
         if (idx === -1) return false;
-        const delta = direction === 'ArrowDown' ? 1 : -1;
-        const nextIdx = Math.max(0, Math.min(rows.length - 1, idx + delta));
-        const nextRow = rows[nextIdx];
-        const nextCtn = nextRow.querySelector('.d2h-code-line-ctn');
-        const nextLineCell = nextRow.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
-        const nextLine = extractLineNumber(nextLineCell);
-        if (!nextCtn || !nextLine) return false;
-        const nextText = nextCtn.textContent || '';
-        const nextMax = nextText.length > 0 ? nextText.length - 1 : 0;
-        const nextChar = Math.min(this.codeCursorDesiredCol, nextMax);
-        this.setCodeCursor(nextRow, nextCtn, this.codeCursor.file, nextLine, nextChar, {
+        const nextIdx = idx + delta;
+        if (nextIdx >= 0 && nextIdx < rows.length) {
+          const nextRow = rows[nextIdx];
+          const nextCtn = nextRow.querySelector('.d2h-code-line-ctn');
+          const nextLineCell = nextRow.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
+          const nextLine = extractLineNumber(nextLineCell);
+          if (!nextCtn || !nextLine) return false;
+          const nextText = nextCtn.textContent || '';
+          const nextMax = nextText.length > 0 ? nextText.length - 1 : 0;
+          const nextChar = Math.min(this.codeCursorDesiredCol, nextMax);
+          this.setCodeCursor(nextRow, nextCtn, this.codeCursor.file, nextLine, nextChar, {
+            preserveDesiredCol: true,
+            scrollIntoView: true
+          });
+          return true;
+        }
+
+        const paths = this.visibleFilePaths;
+        const fileIdx = paths.indexOf(this.activeFile);
+        if (fileIdx === -1) return true;
+        const binaryMap = new Map((this.filesList || []).map(f => [f.path, Boolean(f.isBinary)]));
+        let targetFile = '';
+        for (let i = fileIdx + delta; i >= 0 && i < paths.length; i += delta) {
+          const candidate = paths[i];
+          if (!binaryMap.get(candidate)) {
+            targetFile = candidate;
+            break;
+          }
+        }
+        if (!targetFile || this._crossingCodebaseFile) return true;
+
+        const desiredCol = this.codeCursorDesiredCol;
+        const targetLine = delta > 0 ? 1 : -1;
+        this._crossingCodebaseFile = true;
+        this.openCodebaseFile(targetFile, targetLine, {
+          placeCursor: true,
+          targetCharacter: desiredCol,
           preserveDesiredCol: true,
-          scrollIntoView: true
+          noFlash: true
+        }).finally(() => {
+          this._crossingCodebaseFile = false;
         });
         return true;
       }
 
-      return false;
+      const activeWrapper = activeCodeCursorRow.closest('.d2h-file-wrapper');
+      const activeSideDiff = activeCodeCursorRow.closest('.d2h-file-side-diff');
+      let preferredPaneIdx = -1;
+      if (activeWrapper && activeSideDiff) {
+        const activeSideDiffs = Array.from(activeWrapper.querySelectorAll('.d2h-file-side-diff'));
+        preferredPaneIdx = activeSideDiffs.indexOf(activeSideDiff);
+      }
+
+      const wrappers = Array.from(document.querySelectorAll('#diff-viewer .d2h-file-wrapper')).filter((w) => {
+        if (w.classList.contains('filter-hidden') || w.classList.contains('is-viewed')) return false;
+        const body = w.querySelector('.d2h-file-diff, .d2h-files-diff');
+        if (body && body.classList.contains('d2h-d-none')) return false;
+        return true;
+      });
+
+      const allEntries = [];
+      for (const wrapper of wrappers) {
+        const filePath = wrapper.getAttribute('data-file-path') ||
+          (wrapper.querySelector('.d2h-file-name') ? wrapper.querySelector('.d2h-file-name').textContent.trim() : '');
+        if (!filePath) continue;
+
+        const sideDiffs = wrapper.querySelectorAll('.d2h-file-side-diff');
+        let rows = [];
+        if (sideDiffs.length >= 2) {
+          const primaryIdx = preferredPaneIdx === 0 ? 0 : 1;
+          const fallbackIdx = primaryIdx === 0 ? 1 : 0;
+          rows = Array.from(sideDiffs[primaryIdx].querySelectorAll('tr')).filter(isSelectableCodeRow);
+          if (!rows.length) {
+            rows = Array.from(sideDiffs[fallbackIdx].querySelectorAll('tr')).filter(isSelectableCodeRow);
+          }
+        } else {
+          rows = Array.from(wrapper.querySelectorAll('tr')).filter(isSelectableCodeRow);
+        }
+
+        for (const row of rows) {
+          allEntries.push({ row, file: filePath });
+        }
+      }
+
+      const idx = allEntries.findIndex(entry => entry.row === activeCodeCursorRow);
+      if (idx === -1) return false;
+      const nextIdx = Math.max(0, Math.min(allEntries.length - 1, idx + delta));
+      const nextEntry = allEntries[nextIdx];
+      const nextRow = nextEntry.row;
+      const nextCtn = nextRow.querySelector('.d2h-code-line-ctn');
+      const nextLineCell = nextRow.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
+      const nextLine = extractLineNumber(nextLineCell);
+      if (!nextCtn || !nextLine) return false;
+
+      if (nextEntry.file !== this.codeCursor.file) {
+        this.activeFile = nextEntry.file;
+        this.scrollSpyPausedUntil = Date.now() + 350;
+      }
+
+      const nextText = nextCtn.textContent || '';
+      const nextMax = nextText.length > 0 ? nextText.length - 1 : 0;
+      const nextChar = Math.min(this.codeCursorDesiredCol, nextMax);
+      this.setCodeCursor(nextRow, nextCtn, nextEntry.file, nextLine, nextChar, {
+        preserveDesiredCol: true,
+        scrollIntoView: true
+      });
+      return true;
     },
 
     clearLspPollTimer() {
@@ -4461,70 +4845,51 @@ function reviewApp() {
         this.showToast(`Definition is outside repository: ${loc.file}:${loc.line}`);
         return;
       }
+
+      const originOverride = {};
+      if (this.codeCursor && this.codeCursor.file && this.codeCursor.line > 0) {
+        originOverride.file = this.codeCursor.file;
+        originOverride.line = this.codeCursor.line;
+        originOverride.col = this.codeCursor.character || 0;
+      } else if (this.lspPopover.open && this.lspPopover.file && this.lspPopover.line > 0) {
+        originOverride.file = this.lspPopover.file;
+        originOverride.line = this.lspPopover.line;
+        originOverride.col = this.lspPopover.character || 0;
+      } else if (this.lspCursor && this.lspCursor.file && this.lspCursor.line > 0) {
+        originOverride.file = this.lspCursor.file;
+        originOverride.line = this.lspCursor.line;
+        originOverride.col = this.lspCursor.character || 0;
+      }
+      this.syncHistoryState('replace', originOverride);
+
       this.closeLspPopover();
       this.clearCodeCursor();
 
       const targetChar = typeof loc.character === 'number' && loc.character >= 0 ? loc.character : 0;
 
       if (this.diffMode !== 'codebase') {
-        const fileEl = document.querySelector(`[data-file-path="${CSS.escape(loc.file)}"]`);
-        if (fileEl) {
-          if (fileEl.classList.contains('filter-hidden')) {
-            this.clearFileFilter();
-          }
-          if (fileEl.classList.contains('is-viewed') || fileEl.querySelector('.d2h-d-none')) {
-            this.applyFileCollapsedState(fileEl, false);
-            this.viewedFiles = { ...this.viewedFiles, [loc.file]: false };
-            this.scheduleSplitRowSync(fileEl);
-          }
-          let targetRow = null;
-          const sideDiffs = fileEl.querySelectorAll('.d2h-file-side-diff');
-          if (sideDiffs.length >= 2) {
-            for (const pane of [sideDiffs[1], sideDiffs[0]]) {
-              for (const el of pane.querySelectorAll('.d2h-code-side-linenumber')) {
-                if (extractLineNumber(el) === loc.line) {
-                  targetRow = el.closest('tr');
-                  break;
-                }
-              }
-              if (targetRow) break;
-            }
-          } else {
-            for (const el of fileEl.querySelectorAll('.d2h-code-linenumber')) {
-              if (extractLineNumber(el) === loc.line) {
-                targetRow = el.closest('tr');
-                break;
-              }
-            }
-          }
-          if (targetRow) {
-            this.activeFile = loc.file;
-            this.scrollSpyPausedUntil = Date.now() + 500;
-            targetRow.scrollIntoView({ behavior: 'auto', block: 'center' });
-            this.flashHighlight(targetRow);
-            const codeCtn = targetRow.querySelector('.d2h-code-line-ctn');
-            if (codeCtn) {
-              this.setCodeCursor(targetRow, codeCtn, loc.file, loc.line, targetChar, { scrollIntoView: true });
-              requestAnimationFrame(() => {
-                if (activeCodeCursorRow === targetRow && activeCodeCursorCtn === codeCtn) {
-                  this.repositionCodeCursorMarker();
-                }
-              });
-            }
-            return;
-          }
+        if (this.focusDiffLocation(loc.file, loc.line, targetChar, { placeCursor: true, skipUrlSync: true })) {
+          this.syncHistoryState('push');
+          return;
         }
 
         this.userChangedDiffMode = true;
         this.diffMode = 'codebase';
         this.activeFile = loc.file;
         this.saveConfig();
-        await this.loadCodebaseFiles();
-        await this.openCodebaseFile(loc.file, loc.line, { placeCursor: true, targetCharacter: targetChar });
+        await this.loadCodebaseFiles({
+          targetFile: loc.file,
+          targetLine: loc.line,
+          targetCharacter: targetChar,
+          placeCursor: true,
+          skipUrlSync: true
+        });
+        this.syncHistoryState('push');
         return;
       }
 
-      await this.openCodebaseFile(loc.file, loc.line, { placeCursor: true, targetCharacter: targetChar });
+      await this.openCodebaseFile(loc.file, loc.line, { placeCursor: true, targetCharacter: targetChar, skipUrlSync: true });
+      this.syncHistoryState('push');
     },
 
     formatLspHover(contents) {
@@ -4684,6 +5049,67 @@ function extractIdentifierAt(text, offset) {
   let end = pos + 1;
   while (end < text.length && isIdent(text[end])) end++;
   return text.slice(start, end);
+}
+
+const VALID_DIFF_MODES = new Set(['all', 'unstaged', 'staged', 'branch', 'codebase']);
+
+function parseUrlNavigationState(search) {
+  const params = new URLSearchParams(search || '');
+  const rawMode = (params.get('mode') || '').trim();
+  const hasMode = VALID_DIFF_MODES.has(rawMode);
+  const hasRef = params.has('ref');
+  const ref = hasRef ? (params.get('ref') || '').trim() : '';
+  const file = (params.get('file') || '').trim();
+  const hasFile = file.length > 0;
+  const parsedLine = parseInt(params.get('line') || '', 10);
+  const line = (!isNaN(parsedLine) && parsedLine > 0) ? parsedLine : 0;
+  const parsedCol = parseInt(params.get('col') || '', 10);
+  const col = (line > 0 && !isNaN(parsedCol) && parsedCol >= 0) ? parsedCol : 0;
+  return { hasMode, mode: hasMode ? rawMode : '', hasRef, ref, hasFile, file, line, col };
+}
+
+function buildNavigationUrl(state) {
+  const params = new URLSearchParams();
+  if (state && state.mode && VALID_DIFF_MODES.has(state.mode)) {
+    params.set('mode', state.mode);
+  }
+  if (state && state.ref && state.ref.trim()) {
+    params.set('ref', state.ref.trim());
+  }
+  if (state && state.file) {
+    params.set('file', state.file);
+  }
+  if (state && state.line > 0) {
+    params.set('line', String(state.line));
+    if (state.col > 0) {
+      params.set('col', String(state.col));
+    }
+  }
+  const qs = params.toString();
+  const basePath = (typeof window !== 'undefined' && window.location && window.location.pathname) ? window.location.pathname : '/';
+  return qs ? `${basePath}?${qs}` : basePath;
+}
+
+function isSelectableCodeRow(tr) {
+  if (!tr) return false;
+  if (tr.classList.contains('inline-comment-row') ||
+      tr.classList.contains('inline-comment-spacer-row') ||
+      tr.classList.contains('inline-agent-qa-row') ||
+      tr.classList.contains('inline-agent-qa-spacer-row') ||
+      tr.classList.contains('d2h-bottom-expander-row') ||
+      tr.classList.contains('d2h-info') ||
+      tr.classList.contains('d2h-emptyplaceholder')) {
+    return false;
+  }
+  const lineCell = tr.querySelector('.d2h-code-linenumber, .d2h-code-side-linenumber');
+  if (!lineCell ||
+      lineCell.classList.contains('d2h-info') ||
+      lineCell.classList.contains('d2h-emptyplaceholder') ||
+      lineCell.classList.contains('d2h-code-side-emptyplaceholder')) {
+    return false;
+  }
+  const ctn = tr.querySelector('.d2h-code-line-ctn');
+  return Boolean(ctn && extractLineNumber(lineCell));
 }
 
 function extractLineNumber(lineEl) {

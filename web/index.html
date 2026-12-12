@@ -580,6 +580,7 @@
             <div class="shortcut-row"><kbd>gd</kbd><span>LSP go to definition</span></div>
             <div class="shortcut-row"><kbd>gP</kbd><span>LSP peek definition in popover</span></div>
             <div class="shortcut-row"><kbd>gy</kbd><span>LSP go to type definition (also gD)</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+O</kbd><span>Jump back to previous cursor / navigation location</span></div>
             <div class="shortcut-row"><kbd>Alt+Click</kbd><span>Inspect symbol with LSP (or Ctrl/Cmd+Click)</span></div>
             <div class="shortcut-row"><kbd>?</kbd><span>Show / hide keyboard shortcuts</span></div>
             <div class="shortcut-row"><kbd>Ctrl+Enter</kbd><span>Save active comment</span></div>
@@ -871,6 +872,7 @@
               <span><kbd>gd</kbd> Go to definition</span>
               <span><kbd>gP</kbd> Peek definition</span>
               <span><kbd>gy</kbd> / <kbd>gD</kbd> Type definition</span>
+              <span><kbd>Ctrl+O</kbd> Previous jump</span>
               <span><kbd>Alt+Click</kbd> / <kbd>Ctrl+Click</kbd> Inspect</span>
               <span><kbd>Esc</kbd> Close popover / clear cursor</span>
             </div>
@@ -1266,7 +1268,7 @@
     </div>
   </template>
 
-  <div class="lsp-cursor-bar" x-show="codeCursor !== null" x-cloak role="status" aria-live="polite" title="K: hover · gd: definition · gP: peek · gy: type · Arrows: move · Esc: clear">
+  <div class="lsp-cursor-bar" x-show="codeCursor !== null" x-cloak role="status" aria-live="polite" title="K: hover · gd: definition · gP: peek · gy: type · Ctrl+O: prev jump · Arrows: move · Esc: clear">
     <div class="lsp-cursor-bar-loc">
       <span class="lsp-cursor-bar-pos" x-text="codeCursor ? (codeCursor.file + ':' + codeCursor.line + ':' + (codeCursor.character + 1)) : ''"></span>
       <template x-if="codeCursor && codeCursor.symbol">
@@ -1274,8 +1276,8 @@
       </template>
     </div>
     <span class="lsp-cursor-bar-sep" aria-hidden="true"></span>
-    <span class="lsp-cursor-bar-hints">K · gd · gP · gy</span>
-    <button type="button" class="icon-btn lsp-cursor-bar-close" @click="clearCodeCursor()" title="Clear code cursor (Esc)">&times;</button>
+    <span class="lsp-cursor-bar-hints">K · gd · gP · gy · Ctrl+O</span>
+    <button type="button" class="icon-btn lsp-cursor-bar-close" @click="clearCodeCursor({ syncUrl: true })" title="Clear code cursor (Esc)">&times;</button>
   </div>
 
   <div class="toast" x-show="toastVisible" x-text="toastMessage" x-cloak></div>

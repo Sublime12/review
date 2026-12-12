@@ -4247,3 +4247,315 @@ func TestFeedbackBugReportOutsideGitRepo(t *testing.T) {
 		t.Errorf("Persisted entries missing expected titles: %q", entriesText)
 	}
 }
+
+func TestCrossFileCodeCursorNavigation(t *testing.T) {
+	// Part 1: Diff view (2+ modified files)
+	baseURL, cleanup := startServer(t)
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Diff file wrappers did not load: %v", err)
+	}
+
+	fileCount, err := page.Locator("#diff-viewer .d2h-file-wrapper").Count()
+	if err != nil || fileCount < 2 {
+		t.Fatalf("Expected at least 2 modified files in diff view, got %d (err: %v)", fileCount, err)
+	}
+
+	firstWrapper := page.Locator("#diff-viewer .d2h-file-wrapper").Nth(0)
+	secondWrapper := page.Locator("#diff-viewer .d2h-file-wrapper").Nth(1)
+	file1, _ := firstWrapper.GetAttribute("data-file-path")
+	file2, _ := secondWrapper.GetAttribute("data-file-path")
+	if file1 == "" || file2 == "" || file1 == file2 {
+		t.Fatalf("Expected two distinct diff files, got %q and %q", file1, file2)
+	}
+
+	// Click the last selectable code line of file 1
+	file1CodeLines := firstWrapper.Locator("tr:not(.inline-comment-row):not(.inline-comment-spacer-row) .d2h-code-line-ctn")
+	lineCount1, err := file1CodeLines.Count()
+	if err != nil || lineCount1 == 0 {
+		t.Fatalf("Expected selectable code lines in first file, got %d (err: %v)", lineCount1, err)
+	}
+	if err := file1CodeLines.Nth(lineCount1 - 1).Click(); err != nil {
+		t.Fatalf("Failed to click last code line of file 1: %v", err)
+	}
+
+	cursorBarPos := page.Locator(".lsp-cursor-bar .lsp-cursor-bar-pos")
+	if err := cursorBarPos.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor bar did not appear: %v", err)
+	}
+	pos1, _ := cursorBarPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(pos1), file1+":") {
+		t.Fatalf("Expected cursor on %q, got %q", file1, strings.TrimSpace(pos1))
+	}
+
+	// Press ArrowDown -> cursor crosses into file 2
+	if err := page.Keyboard().Press("ArrowDown"); err != nil {
+		t.Fatalf("ArrowDown failed: %v", err)
+	}
+	posAfterDown, _ := cursorBarPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(posAfterDown), file2+":") {
+		t.Errorf("Expected ArrowDown on last line of %q to move cursor into %q, got %q", file1, file2, strings.TrimSpace(posAfterDown))
+	}
+
+	// Press ArrowUp -> cursor crosses back into file 1
+	if err := page.Keyboard().Press("ArrowUp"); err != nil {
+		t.Fatalf("ArrowUp failed: %v", err)
+	}
+	posAfterUp, _ := cursorBarPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(posAfterUp), file1+":") {
+		t.Errorf("Expected ArrowUp on first line of %q to move cursor back into %q, got %q", file2, file1, strings.TrimSpace(posAfterUp))
+	}
+
+	// Part 2: Codebase view cross-file cursor navigation
+	cbURL, cbCleanup := startServer(t, "-codebase")
+	defer cbCleanup()
+	resetServerState(t, cbURL)
+
+	cbPage := newTestPage(t)
+	if _, err := cbPage.Goto(cbURL); err != nil {
+		t.Fatalf("Failed to navigate to codebase mode: %v", err)
+	}
+	if err := cbPage.Locator(".codebase-line-row").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Codebase lines did not render: %v", err)
+	}
+
+	// Gather the first 3 non-binary visible files in codebase mode
+	rawFiles, err := cbPage.Evaluate(`() => {
+		const app = window.Alpine.$data(document.querySelector('[x-data]'));
+		const bin = new Map((app.filesList || []).map(f => [f.path, Boolean(f.isBinary)]));
+		return (app.visibleFilePaths || []).filter(p => !bin.get(p));
+	}`)
+	if err != nil {
+		t.Fatalf("Failed to read visibleFilePaths: %v", err)
+	}
+	rawList := rawFiles.([]interface{})
+	if len(rawList) < 3 {
+		t.Fatalf("Expected at least 3 non-binary files in codebase mode, got %d", len(rawList))
+	}
+	prevFile := rawList[0].(string)
+	midFile := rawList[1].(string)
+	nextFile := rawList[2].(string)
+
+	// Open the middle file so we can test both ArrowUp (to prevFile) and ArrowDown (to nextFile)
+	midRow := cbPage.Locator(fmt.Sprintf(`.tree-row.is-file[title="%s"]`, midFile))
+	if err := midRow.Click(); err != nil {
+		t.Fatalf("Failed to click %s: %v", midFile, err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		name, _ := cbPage.Locator(".d2h-file-name").First().TextContent()
+		if strings.TrimSpace(name) == midFile {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Click line 1 of midFile and press ArrowUp -> opens prevFile at its last line
+	if err := cbPage.Locator(".codebase-line-row .d2h-code-line-ctn").First().Click(); err != nil {
+		t.Fatalf("Failed to click line 1 of %s: %v", midFile, err)
+	}
+	cbCursorPos := cbPage.Locator(".lsp-cursor-bar .lsp-cursor-bar-pos")
+	if err := cbCursorPos.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor bar not visible in codebase view: %v", err)
+	}
+	if err := cbPage.Keyboard().Press("ArrowUp"); err != nil {
+		t.Fatalf("ArrowUp on line 1 failed: %v", err)
+	}
+
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cbCursorPos.TextContent()
+		if strings.HasPrefix(strings.TrimSpace(txt), prevFile+":") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	prevPosText, _ := cbCursorPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(prevPosText), prevFile+":") {
+		t.Fatalf("Expected ArrowUp on line 1 of %s to jump to %s, got %q", midFile, prevFile, strings.TrimSpace(prevPosText))
+	}
+	// Verify cursor is on the last line of prevFile
+	prevLastLine, _ := cbPage.Locator(".codebase-line-row .line-num2").Last().TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(prevPosText), prevFile+":"+strings.TrimSpace(prevLastLine)+":") {
+		t.Errorf("Expected cursor on last line %s of %s, got %q", strings.TrimSpace(prevLastLine), prevFile, strings.TrimSpace(prevPosText))
+	}
+
+	// Press ArrowDown from the last line of prevFile -> jumps back to midFile line 1
+	if err := cbPage.Keyboard().Press("ArrowDown"); err != nil {
+		t.Fatalf("ArrowDown on last line failed: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cbCursorPos.TextContent()
+		if strings.HasPrefix(strings.TrimSpace(txt), midFile+":1:") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	midPosText, _ := cbCursorPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(midPosText), midFile+":1:") {
+		t.Errorf("Expected ArrowDown on last line of %s to jump to %s:1, got %q", prevFile, midFile, strings.TrimSpace(midPosText))
+	}
+
+	// Click last line of midFile and press ArrowDown -> jumps to nextFile line 1
+	if err := cbPage.Locator(".codebase-line-row .d2h-code-line-ctn").Last().Click(); err != nil {
+		t.Fatalf("Failed to click last line of %s: %v", midFile, err)
+	}
+	if err := cbPage.Keyboard().Press("ArrowDown"); err != nil {
+		t.Fatalf("ArrowDown on last line of midFile failed: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cbCursorPos.TextContent()
+		if strings.HasPrefix(strings.TrimSpace(txt), nextFile+":1:") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	nextPosText, _ := cbCursorPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(nextPosText), nextFile+":1:") {
+		t.Errorf("Expected ArrowDown on last line of %s to jump to %s:1, got %q", midFile, nextFile, strings.TrimSpace(nextPosText))
+	}
+}
+
+func TestNavigableURLHistoryAndGoToDefBackForward(t *testing.T) {
+	baseURL, cleanup := startServerWithMockLSP(t, "-codebase")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+
+	// Open main.go and place cursor on line 3
+	mainGoRow := page.Locator(".tree-row.is-file[title='main.go']")
+	if err := mainGoRow.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("main.go row not visible: %v", err)
+	}
+	if err := mainGoRow.Click(); err != nil {
+		t.Fatalf("Failed to click main.go: %v", err)
+	}
+	targetLineEl := page.Locator(".codebase-code-line .d2h-code-line-ctn").Nth(2)
+	if err := targetLineEl.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Line 3 of main.go not visible: %v", err)
+	}
+	if err := targetLineEl.Click(); err != nil {
+		t.Fatalf("Failed to click line 3 of main.go: %v", err)
+	}
+
+	cursorBarPos := page.Locator(".lsp-cursor-bar .lsp-cursor-bar-pos")
+	if err := cursorBarPos.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Cursor bar not visible: %v", err)
+	}
+	originCursorText, _ := cursorBarPos.TextContent()
+	originCursorText = strings.TrimSpace(originCursorText)
+	if !strings.HasPrefix(originCursorText, "main.go:3:") {
+		t.Fatalf("Expected origin cursor at main.go:3:*, got %q", originCursorText)
+	}
+
+	// Press gd -> jumps to server/server.go:23:6
+	if err := page.Keyboard().Press("g"); err != nil {
+		t.Fatalf("Pressing g failed: %v", err)
+	}
+	if err := page.Keyboard().Press("d"); err != nil {
+		t.Fatalf("Pressing d failed: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cursorBarPos.TextContent()
+		if strings.TrimSpace(txt) == "server/server.go:23:6" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	defPosText, _ := cursorBarPos.TextContent()
+	if strings.TrimSpace(defPosText) != "server/server.go:23:6" {
+		t.Fatalf("Expected cursor at server/server.go:23:6 after gd, got %q", strings.TrimSpace(defPosText))
+	}
+
+	// Verify browser URL updated with file and line
+	curURL := page.URL()
+	if (!strings.Contains(curURL, "file=server%2Fserver.go") && !strings.Contains(curURL, "file=server/server.go")) ||
+		!strings.Contains(curURL, "line=23") {
+		t.Errorf("Expected URL to include server/server.go and line=23, got %q", curURL)
+	}
+
+	// Browser Back -> returns to main.go with origin cursor restored
+	if _, err := page.GoBack(); err != nil {
+		t.Fatalf("page.GoBack failed: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cursorBarPos.TextContent()
+		if strings.TrimSpace(txt) == originCursorText {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	backPosText, _ := cursorBarPos.TextContent()
+	if strings.TrimSpace(backPosText) != originCursorText {
+		t.Errorf("Expected GoBack to restore cursor %q, got %q", originCursorText, strings.TrimSpace(backPosText))
+	}
+
+	// Browser Forward -> returns to server/server.go:23:6 with cursor placed
+	if _, err := page.GoForward(); err != nil {
+		t.Fatalf("page.GoForward failed: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cursorBarPos.TextContent()
+		if strings.TrimSpace(txt) == "server/server.go:23:6" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	fwdPosText, _ := cursorBarPos.TextContent()
+	if strings.TrimSpace(fwdPosText) != "server/server.go:23:6" {
+		t.Errorf("Expected GoForward to restore server/server.go:23:6, got %q", strings.TrimSpace(fwdPosText))
+	}
+
+	// Neovim Ctrl+O shortcut -> jumps back to main.go with origin cursor restored
+	if err := page.Keyboard().Press("Control+o"); err != nil {
+		t.Fatalf("Pressing Control+o failed: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		txt, _ := cursorBarPos.TextContent()
+		if strings.TrimSpace(txt) == originCursorText {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	ctrlOPosText, _ := cursorBarPos.TextContent()
+	if strings.TrimSpace(ctrlOPosText) != originCursorText {
+		t.Errorf("Expected Control+o to restore cursor %q, got %q", originCursorText, strings.TrimSpace(ctrlOPosText))
+	}
+
+	// Deep-linking: fresh page directly at /?mode=codebase&file=server/config.go&line=15
+	deepPage := newTestPage(t)
+	deepURL := baseURL + "/?mode=codebase&file=server/config.go&line=15"
+	if _, err := deepPage.Goto(deepURL); err != nil {
+		t.Fatalf("Failed to navigate to deep link %q: %v", deepURL, err)
+	}
+	deepCursorPos := deepPage.Locator(".lsp-cursor-bar .lsp-cursor-bar-pos")
+	if err := deepCursorPos.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Deep link cursor bar did not appear: %v", err)
+	}
+	deepPosText, _ := deepCursorPos.TextContent()
+	if !strings.HasPrefix(strings.TrimSpace(deepPosText), "server/config.go:15:") {
+		t.Errorf("Expected deep link cursor at server/config.go:15:*, got %q", strings.TrimSpace(deepPosText))
+	}
+	deepFileName, _ := deepPage.Locator(".d2h-file-name").First().TextContent()
+	if strings.TrimSpace(deepFileName) != "server/config.go" {
+		t.Errorf("Expected deep link to open server/config.go, got %q", strings.TrimSpace(deepFileName))
+	}
+}
