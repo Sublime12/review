@@ -22,6 +22,7 @@ type Server struct {
 	store       *CommentStore
 	agent       *AgentManager
 	sessions    *SessionStore
+	feedbackMu  sync.Mutex
 	lspMu       sync.RWMutex
 	lspManager  *lsp.Manager
 	webFS       embed.FS
@@ -94,6 +95,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/agent/ask", s.handleAgentAsk)
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/sessions/activate", s.handleSessionActivate)
+	mux.HandleFunc("/api/feedback", s.handleFeedback)
 	mux.HandleFunc("/api/lsp/status", s.handleLSPStatus)
 	mux.HandleFunc("/api/lsp/warmup", s.handleLSPWarmup)
 	mux.HandleFunc("/api/lsp/hover", s.handleLSPHover)

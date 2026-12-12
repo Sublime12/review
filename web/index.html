@@ -144,6 +144,13 @@
             <span class="btn-label">Agent</span>
           </button>
 
+          <button type="button" class="btn-ghost feedback-btn" @click="openFeedbackModal()" title="Report bug or improvement" aria-label="Report bug or improvement">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M4.72.22a.75.75 0 0 1 1.06 0l1 .999a3.488 3.488 0 0 1 2.441 0l.999-1a.75.75 0 1 1 1.06 1.061l-.742.742c.54.565.899 1.307.962 2.133h1.75a.75.75 0 0 1 0 1.5h-1.75v1.6h1.75a.75.75 0 0 1 0 1.5h-1.75v.5c0 .755-.202 1.464-.555 2.075l1.335 1.335a.75.75 0 0 1-1.06 1.06l-1.261-1.26A3.987 3.987 0 0 1 8 14a3.987 3.987 0 0 1-2.209-.665l-1.261 1.26a.75.75 0 0 1-1.06-1.06l1.335-1.335A4.01 4.01 0 0 1 4.25 10.25v-.5H2.5a.75.75 0 0 1 0-1.5h1.75v-1.6H2.5a.75.75 0 0 1 0-1.5h1.75a3.48 3.48 0 0 1 .962-2.133L4.47 1.28a.75.75 0 0 1 .25-1.06Zm1.03 5.53v4.5a2.25 2.25 0 0 0 4.5 0v-4.5a2.25 2.25 0 0 0-4.5 0Z"/>
+            </svg>
+            <span class="btn-label">Feedback</span>
+          </button>
+
           <button type="button" class="btn-ghost btn-icon shortcuts-help-btn" @click="shortcutsModalOpen = !shortcutsModalOpen" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
             ?
           </button>
@@ -1072,6 +1079,119 @@
              aria-orientation="horizontal"
              aria-label="Resize Review Sessions dialog vertically"
              title="Drag vertically to resize Review Sessions dialog">
+          <span class="modal-resize-grip" aria-hidden="true"></span>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <template x-if="feedbackModalOpen">
+    <div class="comments-modal-backdrop feedback-modal-backdrop" @click.self="closeFeedbackModal()">
+      <div class="comments-modal feedback-modal"
+           role="dialog"
+           aria-modal="true"
+           aria-label="Report Bug or Improvement"
+           :style="feedbackModalHeight ? ('height: ' + feedbackModalHeight + 'px;') : ''">
+        <div class="comments-modal-header">
+          <div class="comments-modal-title">
+            <h2>Report Bug / Improvement</h2>
+            <span class="comments-count-pill" x-text="feedbackEntries.length"></span>
+          </div>
+          <button type="button" class="icon-btn modal-close-btn" @click="closeFeedbackModal()" title="Close (Esc)">&times;</button>
+        </div>
+
+        <div class="comments-modal-body feedback-modal-body">
+          <form class="feedback-form" @submit.prevent="submitFeedback()">
+            <div class="feedback-kind-row">
+              <div class="feedback-kind-toggle" role="group" aria-label="Report type">
+                <button type="button"
+                        class="feedback-kind-btn"
+                        data-kind="bug"
+                        :class="{ 'is-active': feedbackKind === 'bug' }"
+                        @click="feedbackKind = 'bug'">
+                  Bug
+                </button>
+                <button type="button"
+                        class="feedback-kind-btn"
+                        data-kind="improvement"
+                        :class="{ 'is-active': feedbackKind === 'improvement' }"
+                        @click="feedbackKind = 'improvement'">
+                  Improvement
+                </button>
+              </div>
+              <span class="feedback-context-hint" x-show="branch" x-text="(projectName || 'repo') + ' · ' + branch"></span>
+            </div>
+
+            <input type="text"
+                   class="select-input feedback-title-input"
+                   placeholder="Short summary (e.g. Split view gutter alignment)"
+                   aria-label="Feedback title"
+                   x-model="feedbackTitle">
+
+            <textarea class="feedback-description-input"
+                      rows="4"
+                      placeholder="Describe the bug or improvement idea..."
+                      aria-label="Feedback description"
+                      x-model="feedbackDescription"
+                      @keydown.ctrl.enter.prevent="submitFeedback()"
+                      @keydown.meta.enter.prevent="submitFeedback()"></textarea>
+
+            <div class="feedback-error" x-show="feedbackError" x-text="feedbackError"></div>
+
+            <div class="feedback-form-footer">
+              <div class="feedback-path-note" :title="feedbackFilePath">
+                <span class="feedback-path-label">Saved outside git repo:</span>
+                <code class="feedback-file-path" x-text="feedbackFilePath || '...'"></code>
+              </div>
+              <button type="submit"
+                      class="btn btn-primary btn-sm feedback-submit-btn"
+                      :disabled="feedbackSubmitting">
+                <span x-text="feedbackSubmitting ? 'Saving...' : 'Save Report'"></span>
+              </button>
+            </div>
+          </form>
+
+          <div class="feedback-entries-section">
+            <div class="sessions-section-header">
+              <div class="sessions-section-title">
+                <span>Recent Saved Reports</span>
+                <span class="comments-count-pill" x-text="feedbackEntries.length"></span>
+              </div>
+            </div>
+
+            <div class="sessions-empty" x-show="!feedbackLoading && feedbackEntries.length === 0">
+              No feedback reports saved yet.
+            </div>
+
+            <div class="feedback-entries-list" x-show="feedbackEntries.length > 0">
+              <template x-for="(entry, idx) in feedbackEntries" :key="(entry.timestamp || '') + '-' + idx">
+                <div class="feedback-entry-card">
+                  <div class="feedback-entry-top">
+                    <span class="feedback-kind-pill"
+                          :class="entry.kind === 'improvement' ? 'is-improvement' : 'is-bug'"
+                          x-text="entry.kind === 'improvement' ? 'Improvement' : 'Bug'"></span>
+                    <span class="feedback-entry-title" x-text="entry.title || '(Untitled)'"></span>
+                    <span class="feedback-entry-time" x-text="formatSessionTime(entry.timestamp)"></span>
+                  </div>
+                  <div class="feedback-entry-description" x-show="entry.description" x-text="entry.description"></div>
+                  <div class="feedback-entry-meta">
+                    <span class="session-meta-item" x-show="entry.branch" x-text="entry.branch"></span>
+                    <span class="session-meta-item" x-show="entry.context" x-text="entry.context"></span>
+                    <span class="session-meta-item feedback-entry-repo" x-show="entry.repoRoot" x-text="entry.repoRoot" :title="entry.repoRoot"></span>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-resize-handle-y feedback-modal-resize-handle"
+             :class="{ 'is-resizing': resizingModalKey === 'feedbackModalHeight' }"
+             @mousedown.prevent="startModalResizeY($event, '.feedback-modal', 'feedbackModalHeight', 460)"
+             role="separator"
+             aria-orientation="horizontal"
+             aria-label="Resize Feedback dialog vertically"
+             title="Drag vertically to resize Feedback dialog">
           <span class="modal-resize-grip" aria-hidden="true"></span>
         </div>
       </div>

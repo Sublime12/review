@@ -2809,10 +2809,251 @@ tr.has-stacked-expanders > td.d2h-info,
 }
 
 /* Sessions Modal */
-.sessions-btn {
+.sessions-btn,
+.feedback-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.feedback-modal {
+  width: min(720px, calc(100vw - 24px));
+  min-height: min(460px, calc(100vh - 24px));
+  height: min(76vh, 720px);
+  max-height: min(92vh, calc(100vh - 24px));
+  resize: vertical;
+}
+
+.feedback-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  overflow-x: clip;
+  padding: 16px;
+}
+
+.feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background-color: var(--gh-bg);
+  border: 1px solid var(--gh-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.feedback-kind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.feedback-kind-toggle {
+  display: inline-flex;
+  align-items: center;
+  background-color: var(--gh-canvas-subtle, #161b22);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.feedback-kind-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--gh-text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.feedback-kind-btn:hover {
+  color: var(--gh-text);
+}
+
+.feedback-kind-btn.is-active[data-kind="bug"] {
+  background-color: rgba(248, 81, 73, 0.16);
+  border-color: rgba(248, 81, 73, 0.45);
+  color: #ff7b72;
+}
+
+.feedback-kind-btn.is-active[data-kind="improvement"] {
+  background-color: rgba(56, 139, 253, 0.16);
+  border-color: rgba(56, 139, 253, 0.45);
+  color: #79c0ff;
+}
+
+.feedback-context-hint {
+  font-size: 0.74rem;
+  color: var(--gh-text-muted);
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.feedback-title-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.feedback-description-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 86px;
+  resize: vertical;
+  padding: 8px 10px;
+  background-color: var(--gh-canvas-subtle, #0d1117);
+  color: var(--gh-text);
+  border: 1px solid var(--gh-border);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.feedback-description-input:focus {
+  outline: none;
+  border-color: var(--gh-accent);
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.2);
+}
+
+.feedback-error {
+  color: #ff7b72;
+  font-size: 0.8rem;
+}
+
+.feedback-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.feedback-path-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 240px;
+  font-size: 0.74rem;
+  color: var(--gh-text-muted);
+}
+
+.feedback-path-label {
+  flex-shrink: 0;
+}
+
+.feedback-file-path {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  color: var(--gh-text);
+  background-color: rgba(110, 118, 129, 0.14);
+  padding: 2px 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.feedback-entries-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.feedback-entries-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feedback-entry-card {
+  background-color: var(--gh-bg);
+  border: 1px solid var(--gh-border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.feedback-entry-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.feedback-kind-pill {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.feedback-kind-pill.is-bug {
+  background-color: rgba(248, 81, 73, 0.15);
+  border: 1px solid rgba(248, 81, 73, 0.4);
+  color: #ff7b72;
+}
+
+.feedback-kind-pill.is-improvement {
+  background-color: rgba(56, 139, 253, 0.15);
+  border: 1px solid rgba(56, 139, 253, 0.4);
+  color: #79c0ff;
+}
+
+.feedback-entry-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--gh-text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.feedback-entry-time {
+  margin-left: auto;
+  font-size: 0.73rem;
+  color: var(--gh-text-muted);
+  white-space: nowrap;
+}
+
+.feedback-entry-description {
+  font-size: 0.83rem;
+  color: var(--gh-text);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.feedback-entry-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.73rem;
+  color: var(--gh-text-muted);
+}
+
+.feedback-entry-repo {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  max-width: min(360px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sessions-modal {
@@ -3556,6 +3797,53 @@ tr.lsp-cursor-line > td.codebase-code-line {
 }
 
 /* Responsive Top Bar & Narrow Window Layout */
+@media (max-width: 1499px) {
+  .top-header {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .brand {
+    gap: 5px;
+  }
+
+  .brand h1 {
+    max-width: 118px;
+  }
+
+  .branch-badge {
+    max-width: 82px;
+  }
+
+  .ref-badge {
+    max-width: 74px;
+  }
+
+  .header-controls,
+  .header-actions {
+    gap: 4px 5px;
+  }
+
+  .diff-controls-cluster {
+    gap: 3px;
+  }
+
+  .ref-input {
+    width: 58px;
+    min-width: 52px;
+  }
+
+  .header-utility-strip .btn-ghost {
+    padding: 0 5px;
+    gap: 4px;
+  }
+
+  .save-review-btn,
+  .copy-prompt-btn {
+    padding: 0 8px;
+  }
+}
+
 @media (max-width: 1359px) {
   .top-header {
     padding: 6px 10px;
@@ -3606,7 +3894,8 @@ tr.lsp-cursor-line > td.codebase-code-line {
   }
 
   .header-utility-strip .sessions-btn,
-  .header-utility-strip .agent-chat-btn {
+  .header-utility-strip .agent-chat-btn,
+  .header-utility-strip .feedback-btn {
     width: 27px;
     padding: 0;
     gap: 0;
@@ -3683,7 +3972,8 @@ tr.lsp-cursor-line > td.codebase-code-line {
 
   .btn-ghost.btn-icon,
   .header-utility-strip .sessions-btn,
-  .header-utility-strip .agent-chat-btn {
+  .header-utility-strip .agent-chat-btn,
+  .header-utility-strip .feedback-btn {
     width: 28px;
   }
 

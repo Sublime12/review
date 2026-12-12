@@ -30,12 +30,29 @@ type cliOptions struct {
 func parseFlags(args []string) (cliOptions, error) {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
 	var opts cliOptions
-	fs.IntVar(&opts.port, "port", 0, "Port to listen on (0 for automatic free port)")
+	fs.IntVar(&opts.port, "port", 8000, "Port to listen on (tries sequential ports starting at 8000; 0 for automatic free port)")
 	fs.BoolVar(&opts.browser, "browser", false, "Open browser automatically")
 	fs.StringVar(&opts.ref, "ref", "", "Git ref to compare against (e.g. main, HEAD~1)")
 	fs.BoolVar(&opts.codebase, "codebase", false, "Review full repository codebase without git diff")
 	err := fs.Parse(args)
 	return opts, err
+}
+
+func listenWithFallback(startPort int) (net.Listener, error) {
+	if startPort <= 0 {
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
+	maxPort := startPort + 99
+	if maxPort > 65535 {
+		maxPort = 65535
+	}
+	for port := startPort; port <= maxPort; port++ {
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		if l, err := net.Listen("tcp", addr); err == nil {
+			return l, nil
+		}
+	}
+	return net.Listen("tcp", "127.0.0.1:0")
 }
 
 func main() {
@@ -56,14 +73,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	addr := fmt.Sprintf("127.0.0.1:%d", opts.port)
-	listener, err := net.Listen("tcp", addr)
+	listener, err := listenWithFallback(opts.port)
 	if err != nil {
-		listener, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to start listener: %v\n", err)
-			os.Exit(1)
-		}
+		fmt.Fprintf(os.Stderr, "Failed to start listener: %v\n", err)
+		os.Exit(1)
 	}
 	defer listener.Close()
 

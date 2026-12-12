@@ -78,6 +78,16 @@ function reviewApp() {
     agentError: '',
     sessionsModalOpen: false,
     sessionsModalHeight: null,
+    feedbackModalOpen: false,
+    feedbackModalHeight: null,
+    feedbackFilePath: '',
+    feedbackEntries: [],
+    feedbackLoading: false,
+    feedbackSubmitting: false,
+    feedbackError: '',
+    feedbackKind: 'bug',
+    feedbackTitle: '',
+    feedbackDescription: '',
     lspModalHeight: null,
     resizingModalKey: '',
     sessions: [],
@@ -335,6 +345,11 @@ function reviewApp() {
             this.closeSessionsModal();
             return;
           }
+          if (this.feedbackModalOpen) {
+            e.preventDefault();
+            this.closeFeedbackModal();
+            return;
+          }
           if (this.commentsModalOpen && !this.editingCommentId) {
             e.preventDefault();
             this.closeCommentsModal();
@@ -388,6 +403,7 @@ function reviewApp() {
                 !this.shortcutsModalOpen &&
                 !this.agentModalOpen &&
                 !this.sessionsModalOpen &&
+                !this.feedbackModalOpen &&
                 !this.lspModalOpen) {
               if (this.moveCodeCursor(e.key)) {
                 e.preventDefault();
@@ -2653,6 +2669,87 @@ function reviewApp() {
       this.renamingSessionId = null;
       this.renamingSessionDraft = '';
       this.inspectedSessionId = null;
+    },
+
+    async openFeedbackModal() {
+      this.feedbackModalOpen = true;
+      this.feedbackError = '';
+      this.$nextTick(() => {
+        const input = document.querySelector('.feedback-modal .feedback-title-input');
+        if (input) input.focus();
+      });
+      await this.loadFeedback();
+    },
+
+    closeFeedbackModal() {
+      this.feedbackModalOpen = false;
+      this.feedbackError = '';
+    },
+
+    async loadFeedback() {
+      this.feedbackLoading = true;
+      try {
+        const res = await fetch('/api/feedback');
+        const data = await res.json();
+        if (!res.ok) {
+          this.feedbackError = data.error || 'Failed to load feedback reports';
+          return;
+        }
+        this.feedbackFilePath = data.filePath || '';
+        this.feedbackEntries = Array.isArray(data.entries) ? data.entries : [];
+      } catch (err) {
+        console.error('Error loading feedback:', err);
+        this.feedbackError = 'Failed to load feedback reports';
+      } finally {
+        this.feedbackLoading = false;
+      }
+    },
+
+    async submitFeedback() {
+      const title = (this.feedbackTitle || '').trim();
+      const description = (this.feedbackDescription || '').trim();
+      if (!title && !description) {
+        this.feedbackError = 'Please enter a title or description.';
+        return;
+      }
+      this.feedbackSubmitting = true;
+      this.feedbackError = '';
+      const contextParts = [`mode=${this.diffMode}`];
+      if (this.diffMode !== 'codebase') {
+        contextParts.push(`view=${this.viewMode}`);
+        if (this.ref) contextParts.push(`ref=${this.ref}`);
+      }
+      try {
+        const res = await fetch('/api/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: this.feedbackKind || 'bug',
+            title,
+            description,
+            context: contextParts.join(' ')
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          this.feedbackError = data.error || 'Failed to save feedback';
+          return;
+        }
+        this.feedbackFilePath = data.filePath || this.feedbackFilePath;
+        this.feedbackEntries = Array.isArray(data.entries) ? data.entries : this.feedbackEntries;
+        this.feedbackTitle = '';
+        this.feedbackDescription = '';
+        this.showToast('Saved feedback outside git repository');
+        this.$nextTick(() => {
+          const input = document.querySelector('.feedback-modal .feedback-title-input');
+          if (input) input.focus();
+        });
+      } catch (err) {
+        console.error('Error saving feedback:', err);
+        this.feedbackError = 'Failed to save feedback';
+      } finally {
+        this.feedbackSubmitting = false;
+      }
     },
 
     async createSession() {

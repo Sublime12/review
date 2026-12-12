@@ -1565,7 +1565,7 @@ func TestTopBarLayoutNoOverlapOrOverflow(t *testing.T) {
 		if tall, ok := data["tallItems"].([]interface{}); ok && len(tall) > 0 {
 			t.Errorf("%dx%d: header items unexpectedly wrapped multi-line inside control: %+v", vp.width, vp.height, tall)
 		}
-		for _, sel := range []string{"button:has-text('Save to .review.md')", "button:has-text('Copy for Agent')", ".sessions-btn", ".lsp-status-btn", ".all-comments-btn", ".agent-chat-btn"} {
+		for _, sel := range []string{"button:has-text('Save to .review.md')", "button:has-text('Copy for Agent')", ".sessions-btn", ".lsp-status-btn", ".all-comments-btn", ".agent-chat-btn", ".feedback-btn"} {
 			vis, err := page.Locator(sel).IsVisible()
 			if err != nil || !vis {
 				t.Errorf("%dx%d: expected header control %q to remain visible (vis=%v, err=%v)", vp.width, vp.height, sel, vis, err)
@@ -4095,5 +4095,155 @@ func TestInlineAskAgentOnCodeLine(t *testing.T) {
 	}
 	if err := qaCard.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden, Timeout: playwright.Float(3000)}); err != nil {
 		t.Fatalf("Q&A card did not dismiss: %v", err)
+	}
+}
+
+func TestFeedbackBugReportOutsideGitRepo(t *testing.T) {
+	feedbackPath, err := server.FeedbackFilePath()
+	if err != nil {
+		t.Fatalf("FeedbackFilePath failed: %v", err)
+	}
+	_ = os.Remove(feedbackPath)
+	defer os.Remove(feedbackPath)
+
+	if strings.HasPrefix(filepath.Clean(feedbackPath), filepath.Clean(testRepoRoot)+string(filepath.Separator)) {
+		t.Fatalf("Expected feedback path %q to be outside git repo %q", feedbackPath, testRepoRoot)
+	}
+
+	baseURL, cleanup := startServer(t, "-ref", "HEAD~4")
+	defer cleanup()
+	resetServerState(t, baseURL)
+
+	page := newTestPage(t)
+	if _, err := page.Goto(baseURL); err != nil {
+		t.Fatalf("Failed to navigate: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Diff files did not load: %v", err)
+	}
+
+	// Open Feedback modal
+	if err := page.Locator(".feedback-btn").Click(); err != nil {
+		t.Fatalf("Failed to click Feedback button: %v", err)
+	}
+	modal := page.Locator(".feedback-modal")
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Feedback modal did not open: %v", err)
+	}
+
+	// Verify title input is auto-focused and destination path is shown
+	focused, err := page.Evaluate(`() => document.activeElement && document.activeElement.classList.contains('feedback-title-input')`)
+	if err != nil || focused != true {
+		t.Errorf("Expected .feedback-title-input to be auto-focused on open, got %v (err=%v)", focused, err)
+	}
+	pathText, err := modal.Locator(".feedback-file-path").TextContent()
+	if err != nil {
+		t.Fatalf("Failed to read feedback path text: %v", err)
+	}
+	if strings.TrimSpace(pathText) != feedbackPath {
+		t.Errorf("Expected displayed feedback path %q, got %q", feedbackPath, strings.TrimSpace(pathText))
+	}
+
+	// Submit a Bug report
+	if err := modal.Locator(".feedback-title-input").Fill("Sticky header shadow clips dropdown"); err != nil {
+		t.Fatalf("Failed to fill bug title: %v", err)
+	}
+	if err := modal.Locator(".feedback-description-input").Fill("Dropdown menu appears behind file header on Safari."); err != nil {
+		t.Fatalf("Failed to fill bug description: %v", err)
+	}
+	if err := modal.Locator(".feedback-submit-btn").Click(); err != nil {
+		t.Fatalf("Failed to submit bug report: %v", err)
+	}
+	if err := modal.Locator(".feedback-entry-card").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Bug report card did not appear: %v", err)
+	}
+
+	// Switch to Improvement and submit a second entry
+	if err := modal.Locator(".feedback-kind-btn[data-kind='improvement']").Click(); err != nil {
+		t.Fatalf("Failed to select Improvement kind: %v", err)
+	}
+	if err := modal.Locator(".feedback-title-input").Fill("Keyboard shortcut for feedback modal"); err != nil {
+		t.Fatalf("Failed to fill improvement title: %v", err)
+	}
+	if err := modal.Locator(".feedback-description-input").Fill("Add a quick shortcut to open the feedback dialog from anywhere."); err != nil {
+		t.Fatalf("Failed to fill improvement description: %v", err)
+	}
+	if err := modal.Locator(".feedback-submit-btn").Click(); err != nil {
+		t.Fatalf("Failed to submit improvement report: %v", err)
+	}
+	if err := modal.Locator(".feedback-entry-card").Nth(1).WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Second feedback entry card did not appear: %v", err)
+	}
+
+	// Verify file written outside git repo with both entries
+	raw, err := os.ReadFile(feedbackPath)
+	if err != nil {
+		t.Fatalf("Expected feedback.md to exist at %q: %v", feedbackPath, err)
+	}
+	fileContent := string(raw)
+	for _, expected := range []string{
+		"## [Bug] Sticky header shadow clips dropdown",
+		"Dropdown menu appears behind file header on Safari.",
+		"## [Improvement] Keyboard shortcut for feedback modal",
+		"Add a quick shortcut to open the feedback dialog from anywhere.",
+	} {
+		if !strings.Contains(fileContent, expected) {
+			t.Errorf("Expected feedback.md to contain %q, got:\n%s", expected, fileContent)
+		}
+	}
+
+	// Verify modal bounds at 1440x900 and 640x800
+	for _, vp := range []struct {
+		name   string
+		width  int
+		height int
+	}{
+		{"desktop-1440", 1440, 900},
+		{"narrow-640", 640, 800},
+	} {
+		if err := page.SetViewportSize(vp.width, vp.height); err != nil {
+			t.Fatalf("[%s] SetViewportSize: %v", vp.name, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		box, err := modal.BoundingBox()
+		if err != nil || box == nil {
+			t.Fatalf("[%s] Failed to get feedback modal bounding box: %v", vp.name, err)
+		}
+		if box.X < -1 || box.Y < -1 || box.X+box.Width > float64(vp.width)+1 || box.Y+box.Height > float64(vp.height)+1 {
+			t.Errorf("[%s] Feedback modal exceeds viewport %dx%d: box=(x=%.1f, y=%.1f, w=%.1f, h=%.1f)",
+				vp.name, vp.width, vp.height, box.X, box.Y, box.Width, box.Height)
+		}
+	}
+
+	// Escape closes modal
+	if err := page.Keyboard().Press("Escape"); err != nil {
+		t.Fatalf("Failed to press Escape: %v", err)
+	}
+	if err := modal.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatalf("Feedback modal did not close on Escape: %v", err)
+	}
+
+	// Reload page and verify both saved reports persist
+	if err := page.SetViewportSize(1440, 900); err != nil {
+		t.Fatalf("Reset viewport failed: %v", err)
+	}
+	if _, err := page.Reload(); err != nil {
+		t.Fatalf("Page reload failed: %v", err)
+	}
+	if err := page.Locator(".d2h-file-wrapper").First().WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Diff files did not load after reload: %v", err)
+	}
+	if err := page.Locator(".feedback-btn").Click(); err != nil {
+		t.Fatalf("Failed to reopen Feedback modal after reload: %v", err)
+	}
+	if err := modal.Locator(".feedback-entry-card").Nth(1).WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible}); err != nil {
+		t.Fatalf("Saved feedback entries did not persist across reload: %v", err)
+	}
+	entriesText, err := modal.Locator(".feedback-entries-list").TextContent()
+	if err != nil {
+		t.Fatalf("Failed to read entries list text: %v", err)
+	}
+	if !strings.Contains(entriesText, "Sticky header shadow clips dropdown") || !strings.Contains(entriesText, "Keyboard shortcut for feedback modal") {
+		t.Errorf("Persisted entries missing expected titles: %q", entriesText)
 	}
 }
